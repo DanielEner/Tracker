@@ -63,15 +63,18 @@ jobs:
           if (-not (Test-Path (Join-Path $scene "test_clip.blend"))) { throw "No Blender scene" }
           if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
           if (Select-String -Path $log -Pattern "GLOMAP saknas|GLOMAP misslyckades" -Quiet) { throw "GLOMAP was not used" }
+          if (-not (Select-String -Path $log -Pattern "global_mapper" -Quiet)) { throw "COLMAP's built-in GLOMAP was not used" }
+          if (-not (Select-String -Path $log -Pattern "Markplan hittat" -Quiet)) { throw "No ground plane found" }
 
-      - name: Test the classic COLMAP mapper too
+      - name: Test the classic COLMAP mapper and the reference mesh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "colmap-mapper"
           $log = Join-Path $env:RUNNER_TEMP "test-colmap.log"
-          $argList = @("--cli", "`"$PWD\dev\test_clip.mp4`"", "-o", "`"$out`"", "--log", "`"$log`"", "--mapper", "colmap", "--no-blender")
+          $argList = @("--cli", "`"$PWD\dev\test_clip.mp4`"", "-o", "`"$out`"", "--log", "`"$log`"", "--mapper", "colmap", "--no-blender", "--mesh")
           $p = Start-Process -FilePath "dist\ColmapTracker\ColmapTracker.exe" -ArgumentList $argList -Wait -PassThru
           Get-Content $log -Encoding utf8
           if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
+          if (-not (Test-Path (Join-Path $out "test_clip\test_clip_mesh_maya.obj"))) { throw "No reference mesh" }
 
       - name: Upload the test result
         if: always()

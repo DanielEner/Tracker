@@ -2,12 +2,11 @@
 # logged in or GH_TOKEN set):
 #   vendor\colmap\cuda     COLMAP for Nvidia GPUs
 #   vendor\colmap\nocuda   COLMAP without CUDA (fallback)
-#   vendor\glomap\cuda   GLOMAP 1.1.0 for Nvidia GPUs (and nocuda fallback)
+#   (COLMAP 4 has GLOMAP built in as "global_mapper", so no separate GLOMAP)
 #   vendor\ffmpeg          ffmpeg.exe + ffprobe.exe (LGPL build)
 #   vendor\blender_addon   Photogrammetry Importer (Blender add-on)
 param(
-    [string]$ColmapVersion = "3.12.3",
-    [string]$GlomapVersion = "1.1.0",
+    [string]$ColmapVersion = "4.2.1",
     [string]$AddonCommit = "665d460ed2d2239d8876b69bff3013067b58ac46"
 )
 $ErrorActionPreference = "Stop"
@@ -38,21 +37,6 @@ foreach ($kind in "cuda", "nocuda") {
     if (-not $exe) { throw "colmap.exe missing in colmap\$kind" }
     Write-Host "  $kind -> $($exe.FullName)"
 }
-
-# ---------------- GLOMAP (global reconstruction, much faster than COLMAP's mapper)
-foreach ($kind in "cuda", "nocuda") {
-    $name = "glomap-x64-windows-$kind.zip"
-    gh release download $GlomapVersion -R colmap/glomap -p $name -D $dl --clobber
-    if ($LASTEXITCODE -ne 0) { throw "GLOMAP download failed: $name" }
-    Expand-To (Join-Path $dl $name) (Join-Path $vendor "glomap\$kind")
-    $exe = Get-ChildItem (Join-Path $vendor "glomap\$kind") -Recurse -Filter glomap.exe | Select-Object -First 1
-    if (-not $exe) { throw "glomap.exe missing in glomap\$kind" }
-    Write-Host "  glomap $kind -> $($exe.FullName)"
-}
-$glomapSrc = Join-Path $dl "glomap-src"
-if (Test-Path $glomapSrc) { Remove-Item -Recurse -Force $glomapSrc }
-git clone -q --depth 1 --branch $GlomapVersion https://github.com/colmap/glomap.git $glomapSrc
-Copy-Item (Join-Path $glomapSrc "LICENSE") (Join-Path $vendor "glomap\LICENSE")
 
 # ---------------- FFmpeg (BtbN builds, LGPL variant)
 gh release download latest -R BtbN/FFmpeg-Builds -p "ffmpeg-master-latest-win64-lgpl.zip" -D $dl --clobber

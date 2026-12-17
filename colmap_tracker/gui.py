@@ -7,17 +7,17 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
 
 from . import __version__, tools
+from . import theme as T
 from .pipeline import STEPS, VIDEO_EXTS, Job, Options, Pipeline
-from .trim_dialog import TrimDialog
+from .trim_panel import TrimPanel
 
-PAD = 8
 MAPPERS = {"glomap": "GLOMAP (snabb)", "colmap": "COLMAP (klassisk)"}
 
 try:  # CPU use of the running tool, to show that it is working
@@ -90,17 +90,15 @@ class App(_BaseTk):
     def __init__(self, files=()):
         super().__init__()
         self.title(f"COLMAP Tracker {__version__}")
-        self.minsize(760, 640)
+        self.geometry("1180x760")
+        self.minsize(980, 640)
         icon = tools.resource_path("icon.png")
         if icon.is_file():
             try:
                 self.iconphoto(True, tk.PhotoImage(file=str(icon)))
             except tk.TclError:
                 pass
-        try:
-            ttk.Style(self).theme_use("vista" if tools.IS_WINDOWS else "clam")
-        except tk.TclError:
-            pass
+        T.apply(self)
 
         s = tools.load_settings()
         self.videos: list[Job] = []
@@ -113,11 +111,14 @@ class App(_BaseTk):
         self.blender_exe = tk.StringVar(value=s.get("blender_exe", ""))
         self.make_maya = tk.BooleanVar(value=s.get("make_maya", True))
         self.upright = tk.BooleanVar(value=s.get("upright", True))
+        self.make_ground = tk.BooleanVar(value=s.get("make_ground", True))
+        self.make_mesh = tk.BooleanVar(value=s.get("make_mesh", False))
         self.redo = tk.BooleanVar(value=False)
         self.mapper = tk.StringVar(value=MAPPERS.get(s.get("mapper", "glomap"), MAPPERS["glomap"]))
         self._t0 = None
         self._status_text = ""
         self.last_dir = s.get("last_video_dir", str(Path.home()))
+        self.ffmpeg, self.ffprobe = tools.find_ffmpeg()
 
         self.events: queue.Queue = queue.Queue()
         self.worker: threading.Thread | None = None
@@ -128,7 +129,9 @@ class App(_BaseTk):
         if files:
             self._add_files(files)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind_all("<Key>", self._on_key, add="+")
         self.after(100, self._poll)
+        self.after(50, lambda: T.dark_title_bar(self))
         if not self.blender_exe.get():
             threading.Thread(target=self._detect_blender, daemon=True).start()
         if os.environ.get("COLMAP_TRACKER_TEST") == "add-dialog":  # used by the CI GUI test
@@ -147,120 +150,227 @@ class App(_BaseTk):
     # ------------------------------------------------------------ layout
 
     def _build(self):
-        root = ttk.Frame(self, padding=PAD)
-        root.pack(fill="both", expand=True)
-        root.columnconfigure(0, weight=1)
-        root.rowconfigure(4, weight=1)
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(1, weight=1)
 
-        # Videos
-        vf = ttk.LabelFrame(root, text="Filmer  (dra och släpp filmer hit)" if DND_FILES else "Filmer",
-                            padding=PAD)
-        vf.grid(row=0, column=0, sticky="nsew")
-        vf.columnconfigure(0, weight=1)
-        self.video_list = tk.Listbox(vf, height=5, selectmode="extended", activestyle="none")
-        self.video_list.grid(row=0, column=0, rowspan=4, sticky="nsew")
-        self.video_list.bind("<Double-Button-1>", lambda e: self._trim())
-        sb = ttk.Scrollbar(vf, orient="vertical", command=self.video_list.yview)
-        sb.grid(row=0, column=1, rowspan=4, sticky="ns")
+        # Header
+        head = ttk.Frame(self, style="Bg.TFrame", padding=(14, 8, 10, 6))
+        head.grid(row=0, column=0, columnspan=2, sticky="ew")
+        head.columnconfigure(2, weight=1)
+        ttk.Label(head, text="COLMAP Tracker", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(head, text=f"  {__version__}", style="Version.TLabel").grid(row=0, column=1, sticky="sw", pady=(0, 2))
+        ttk.Button(head, text="Öppna resultatmappen", style="Small.TButton",
+                   command=lambda: open_folder(self.out_dir.get())).grid(row=0, column=3, sticky="e")
+
+        # Left: the videos
+        left = ttk.Frame(self, padding=(12, 10, 12, 12), width=300)
+        left.grid(row=1, column=0, sticky="nsew", padx=(6, 1), pady=(0, 1))
+        left.grid_propagate(False)
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
+        lh = ttk.Frame(left)
+        lh.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        lh.columnconfigure(0, weight=1)
+        ttk.Label(lh, text="FILMER", style="Section.TLabel").grid(row=0, column=0, sticky="w")
+        self.btn_add = ttk.Button(lh, text="+  Lägg till", style="Small.TButton", command=self._add_videos)
+        self.btn_add.grid(row=0, column=1, sticky="e")
+
+        lf = tk.Frame(left, bg=T.FIELD, highlightthickness=1, highlightbackground=T.BORDER)
+        lf.grid(row=1, column=0, sticky="nsew")
+        lf.columnconfigure(0, weight=1)
+        lf.rowconfigure(0, weight=1)
+        self.video_list = tk.Listbox(
+            lf, selectmode="extended", activestyle="none", bg=T.FIELD, fg=T.TEXT, bd=0,
+            highlightthickness=0, selectbackground=T.ACCENT_DARK, selectforeground="#ffffff",
+            font=T.ui_font(10), exportselection=False)
+        self.video_list.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        sb = ttk.Scrollbar(lf, orient="vertical", command=self.video_list.yview)
+        sb.grid(row=0, column=1, sticky="ns")
         self.video_list.configure(yscrollcommand=sb.set)
-        self.btn_add = ttk.Button(vf, text="Lägg till filmer …", command=self._add_videos)
-        self.btn_add.grid(row=0, column=2, sticky="ew", padx=(PAD, 0))
-        self.btn_trim = ttk.Button(vf, text="Trimma …", command=self._trim)
-        self.btn_trim.grid(row=1, column=2, sticky="ew", padx=(PAD, 0), pady=(4, 0))
-        self.btn_remove = ttk.Button(vf, text="Ta bort valda", command=self._remove_videos)
-        self.btn_remove.grid(row=2, column=2, sticky="ew", padx=(PAD, 0), pady=4)
-        self.btn_clear = ttk.Button(vf, text="Töm listan", command=self._clear_videos)
-        self.btn_clear.grid(row=3, column=2, sticky="new", padx=(PAD, 0))
+        self.video_list.bind("<<ListboxSelect>>", self._on_select)
+        self.video_list.bind("<Delete>", lambda e: self._remove_videos())
+        self.empty_hint = tk.Label(lf, text="Dra filmer eller mappar hit\neller klicka + Lägg till",
+                                   bg=T.FIELD, fg=T.TEXT_FAINT, font=T.ui_font(9), justify="center")
+        self.empty_hint.bind("<Button-1>", lambda e: self._add_videos())
 
-        # Output
-        of = ttk.LabelFrame(root, text="Spara resultatet i", padding=PAD)
-        of.grid(row=1, column=0, sticky="ew", pady=(PAD, 0))
-        of.columnconfigure(0, weight=1)
-        ttk.Entry(of, textvariable=self.out_dir).grid(row=0, column=0, sticky="ew")
-        ttk.Button(of, text="Bläddra …", command=self._pick_out).grid(row=0, column=1, padx=(PAD, 0))
-        ttk.Button(of, text="Öppna mappen", command=lambda: open_folder(self.out_dir.get())).grid(
-            row=0, column=2, padx=(4, 0))
+        lb = ttk.Frame(left)
+        lb.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.btn_remove = ttk.Button(lb, text="Ta bort", style="Small.TButton", command=self._remove_videos)
+        self.btn_remove.pack(side="left")
+        self.btn_clear = ttk.Button(lb, text="Töm listan", style="Small.TButton", command=self._clear_videos)
+        self.btn_clear.pack(side="left", padx=(4, 0))
+        self.count_label = ttk.Label(lb, text="", style="Faint.TLabel")
+        self.count_label.pack(side="right")
 
-        # Settings
-        sf = ttk.LabelFrame(root, text="Inställningar", padding=PAD)
-        sf.grid(row=2, column=0, sticky="ew", pady=(PAD, 0))
-        sf.columnconfigure(1, weight=1)
+        # Right: tabs
+        self.tabs = ttk.Notebook(self)
+        self.tabs.grid(row=1, column=1, sticky="nsew", padx=(0, 6), pady=(0, 1))
+        self.trim = TrimPanel(self.tabs, self.ffmpeg, self.ffprobe, on_change=self._on_trim_change,
+                              on_add=self._add_videos)
+        self.tabs.add(self.trim, text="FÖRHANDSVISNING & TRIM")
+        self.tabs.add(self._build_scenes(self.tabs), text="SCENER")
+        self.tabs.add(self._build_advanced(self.tabs), text="AVANCERAT")
+        logf = ttk.Frame(self.tabs, padding=10)
+        logf.columnconfigure(0, weight=1)
+        logf.rowconfigure(0, weight=1)
+        self.log = tk.Text(logf, state="disabled", wrap="word", bg=T.FIELD, fg=T.TEXT_DIM, bd=0,
+                           highlightthickness=0, font=T.mono_font(9), padx=8, pady=6, insertbackground=T.TEXT)
+        self.log.grid(row=0, column=0, sticky="nsew")
+        lsb = ttk.Scrollbar(logf, orient="vertical", command=self.log.yview)
+        lsb.grid(row=0, column=1, sticky="ns")
+        self.log.configure(yscrollcommand=lsb.set)
+        self.tabs.add(logf, text="LOGG")
 
-        r = 0
-        ttk.Checkbutton(sf, text="Skapa Blender-scen (.blend)", variable=self.make_blender,
-                        command=self._toggle_blender).grid(row=r, column=0, sticky="w")
-        bl = ttk.Frame(sf)
-        bl.grid(row=r, column=1, sticky="ew", padx=(PAD, 0))
+        # Bottom bar: start, progress, status
+        bar = ttk.Frame(self, padding=(14, 10, 14, 12))
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 6))
+        bar.columnconfigure(1, weight=1)
+        self.btn_start = ttk.Button(bar, text="▶   STARTA", style="Accent.TButton", command=self._start)
+        self.btn_start.grid(row=0, column=0, rowspan=3, sticky="nsw", padx=(0, 16))
+        top = ttk.Frame(bar)
+        top.grid(row=0, column=1, sticky="ew")
+        top.columnconfigure(0, weight=1)
+        self.status = ttk.Label(top, text="Lägg till en eller flera filmer och tryck Starta.", style="Status.TLabel")
+        self.status.grid(row=0, column=0, sticky="w")
+        self.clock = ttk.Label(top, text="", font=T.mono_font(9), style="Dim.TLabel")
+        self.clock.grid(row=0, column=1, sticky="e")
+        self.bar = ttk.Progressbar(bar, mode="determinate", maximum=1000)
+        self.bar.grid(row=1, column=1, sticky="ew", pady=(6, 4))
+        self.activity = ttk.Label(bar, text="", style="Faint.TLabel")
+        self.activity.grid(row=2, column=1, sticky="w")
+        self.btn_cancel = ttk.Button(bar, text="Avbryt", command=self._cancel, state="disabled")
+        self.btn_cancel.grid(row=0, column=2, rowspan=3, sticky="nse", padx=(16, 0))
+
+        self._toggle_blender()
+        self._refresh_list()
+
+    def _card(self, parent, title: str):
+        f = ttk.Frame(parent)
+        f.pack(fill="x", pady=(0, 18))
+        f.columnconfigure(0, weight=1)
+        ttk.Label(f, text=title.upper(), style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        return f
+
+    def _option(self, card, row: int, text: str, var, help_text: str = "", command=None):
+        cb = ttk.Checkbutton(card, text=text, variable=var, command=command)
+        cb.grid(row=row, column=0, sticky="w")
+        if help_text:
+            ttk.Label(card, text=help_text, style="Dim.TLabel", wraplength=720, justify="left").grid(
+                row=row + 1, column=0, sticky="w", padx=(26, 0), pady=(0, 6))
+        return cb
+
+    def _build_scenes(self, parent):
+        page = ttk.Frame(parent, padding=(20, 16))
+
+        c = self._card(page, "Spara resultatet i")
+        row = ttk.Frame(c)
+        row.grid(row=1, column=0, sticky="ew")
+        row.columnconfigure(0, weight=1)
+        ttk.Entry(row, textvariable=self.out_dir).grid(row=0, column=0, sticky="ew")
+        ttk.Button(row, text="Bläddra …", style="Small.TButton", command=self._pick_out).grid(row=0, column=1, padx=(6, 0))
+        ttk.Label(c, text="Varje film får en egen mapp här, med bildrutor, tracking och scener.",
+                  style="Dim.TLabel").grid(row=2, column=0, sticky="w", pady=(4, 0))
+
+        c = self._card(page, "Scener")
+        self._option(c, 1, "Blender (.blend)", self.make_blender, command=self._toggle_blender)
+        bl = ttk.Frame(c)
+        bl.grid(row=2, column=0, sticky="ew", padx=(26, 0), pady=(2, 8))
         bl.columnconfigure(0, weight=1)
         self.blender_entry = ttk.Entry(bl, textvariable=self.blender_exe)
         self.blender_entry.grid(row=0, column=0, sticky="ew")
-        self.blender_btn = ttk.Button(bl, text="Välj blender.exe …", command=self._pick_blender)
-        self.blender_btn.grid(row=0, column=1, padx=(4, 0))
-        r += 1
-        ttk.Checkbutton(sf, text="Skapa Maya-scen (.ma)", variable=self.make_maya).grid(
-            row=r, column=0, sticky="w", pady=(4, 0))
-        ttk.Label(sf, text="Maya behöver inte vara installerat för att skapa filen.",
-                  foreground="#666").grid(row=r, column=1, sticky="w", padx=(PAD, 0), pady=(4, 0))
-        r += 1
-        ttk.Separator(sf).grid(row=r, column=0, columnspan=2, sticky="ew", pady=PAD)
-        r += 1
-        ttk.Checkbutton(sf, text="Använd grafikkortet (GPU)", variable=self.use_gpu).grid(row=r, column=0, sticky="w")
-        ttk.Label(sf, text="Snabbast med Nvidia-kort. Faller tillbaka på processorn om det inte går.",
-                  foreground="#666").grid(row=r, column=1, sticky="w", padx=(PAD, 0))
-        r += 1
-        ttk.Checkbutton(sf, text="Räta upp scenen automatiskt", variable=self.upright).grid(
-            row=r, column=0, sticky="w", pady=(4, 0))
-        ttk.Label(sf, text="Vänder scenen så att golvet blir golv (av: COLMAP:s egen orientering).",
-                  foreground="#666").grid(row=r, column=1, sticky="w", padx=(PAD, 0), pady=(4, 0))
-        r += 1
+        self.blender_btn = ttk.Button(bl, text="Välj blender.exe …", style="Small.TButton", command=self._pick_blender)
+        self.blender_btn.grid(row=0, column=1, padx=(6, 0))
+        self._option(c, 3, "Maya (.ma)", self.make_maya,
+                     "Maya behöver inte vara installerat för att skapa filen.")
 
-        adv = ttk.Frame(sf)
-        adv.grid(row=r, column=0, columnspan=2, sticky="w", pady=(PAD, 0))
-        ttk.Label(adv, text="Max bildstorlek:").pack(side="left")
-        ttk.Combobox(adv, textvariable=self.max_size, width=6, state="readonly",
-                     values=["1600", "2400", "3200", "4096"]).pack(side="left", padx=(4, 16))
-        ttk.Label(adv, text="Använd var").pack(side="left")
-        ttk.Spinbox(adv, from_=1, to=10, textvariable=self.step, width=3).pack(side="left", padx=4)
-        ttk.Label(adv, text=":e bildruta").pack(side="left", padx=(0, 16))
-        ttk.Label(adv, text="Matchningsöverlapp:").pack(side="left")
-        ttk.Spinbox(adv, from_=5, to=50, textvariable=self.overlap, width=3).pack(side="left", padx=4)
-        r += 1
-        mp = ttk.Frame(sf)
-        mp.grid(row=r, column=0, columnspan=2, sticky="w", pady=(PAD, 0))
-        ttk.Label(mp, text="Rekonstruktion:").pack(side="left")
-        ttk.Combobox(mp, textvariable=self.mapper, width=18, state="readonly",
-                     values=list(MAPPERS.values())).pack(side="left", padx=(4, 8))
-        ttk.Label(mp, text="Snabbast. COLMAP tar över om GLOMAP misslyckas.",
-                  foreground="#666").pack(side="left")
-        r += 1
-        ttk.Checkbutton(sf, text="Gör om trackingen även för filmer som redan är klara",
-                        variable=self.redo).grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        c = self._card(page, "Hjälp för 3D-arbetet")
+        self._option(c, 1, "Markplan som shadow catcher", self.make_ground,
+                     "Hittar golvet i punktmolnet, rätar upp scenen efter det och lägger det på höjd 0. "
+                     "I Blender blir planet en shadow catcher (Cycles), i Maya ett plan att tilldela "
+                     "t.ex. aiShadowMatte.")
+        self._option(c, 3, "Grovt referens-mesh med textur", self.make_mesh,
+                     "Ett enkelt 3D-skal av miljön, texturerat från bildrutorna, att orientera sig mot. "
+                     "Tar en stund extra. I Maya importeras det via File → Import (OBJ).")
+        return page
 
-        # Run
-        rf = ttk.Frame(root)
-        rf.grid(row=3, column=0, sticky="ew", pady=(PAD, 0))
-        rf.columnconfigure(1, weight=1)
-        self.btn_start = ttk.Button(rf, text="▶  Starta", command=self._start)
-        self.btn_start.grid(row=0, column=0, rowspan=2, sticky="ns", ipadx=12)
-        self.status = ttk.Label(rf, text="Lägg till en eller flera filmer och tryck Starta.")
-        self.status.grid(row=0, column=1, sticky="w", padx=PAD)
-        self.bar = ttk.Progressbar(rf, mode="determinate", maximum=1000)
-        self.bar.grid(row=1, column=1, sticky="ew", padx=PAD)
-        self.btn_cancel = ttk.Button(rf, text="Avbryt", command=self._cancel, state="disabled")
-        self.btn_cancel.grid(row=0, column=2, rowspan=2, sticky="ns")
-        self.activity = ttk.Label(rf, text="", foreground="#555")
-        self.activity.grid(row=2, column=1, sticky="w", padx=PAD, pady=(2, 0))
+    def _build_advanced(self, parent):
+        page = ttk.Frame(parent, padding=(20, 16))
 
-        # Log
-        lf = ttk.LabelFrame(root, text="Logg", padding=4)
-        lf.grid(row=4, column=0, sticky="nsew", pady=(PAD, 0))
-        self.log = ScrolledText(lf, height=12, state="disabled", wrap="word",
-                                font=("Consolas", 9) if tools.IS_WINDOWS else ("Monospace", 9))
-        self.log.pack(fill="both", expand=True)
+        c = self._card(page, "Beräkning")
+        self._option(c, 1, "Använd grafikkortet (GPU)", self.use_gpu,
+                     "Snabbast med Nvidia-kort. Processorn används automatiskt om det inte går.")
+        self._option(c, 3, "Räta upp scenen automatiskt", self.upright,
+                     "Vänder scenen så att uppåt blir uppåt, efter markplanet om ett hittas, annars efter kamerans rörelse.")
+        grid = ttk.Frame(c)
+        grid.grid(row=5, column=0, sticky="w", pady=(6, 0))
 
-        self._toggle_blender()
+        def field(r, label, widget, help_text):
+            ttk.Label(grid, text=label).grid(row=r, column=0, sticky="w", pady=4)
+            widget.grid(row=r, column=1, sticky="w", padx=(12, 12), pady=4)
+            ttk.Label(grid, text=help_text, style="Dim.TLabel").grid(row=r, column=2, sticky="w", pady=4)
 
-    # ------------------------------------------------------------ actions
+        field(0, "Rekonstruktion", ttk.Combobox(grid, textvariable=self.mapper, width=18, state="readonly",
+                                                values=list(MAPPERS.values())),
+              "GLOMAP är snabbast. COLMAP tar över om det misslyckas.")
+        field(1, "Max bildstorlek", ttk.Combobox(grid, textvariable=self.max_size, width=8, state="readonly",
+                                                 values=["1600", "2400", "3200", "4096"]),
+              "Lägre är snabbare men mindre exakt.")
+        field(2, "Använd var N:e bildruta", ttk.Spinbox(grid, from_=1, to=10, textvariable=self.step, width=6),
+              "Färre bildrutor att tracka. Kameran interpoleras mellan dem.")
+        field(3, "Matchningsöverlapp", ttk.Spinbox(grid, from_=5, to=50, textvariable=self.overlap, width=6),
+              "Hur många närliggande bildrutor varje bildruta jämförs med.")
+
+        c = self._card(page, "Om filmen redan är trackad")
+        self._option(c, 1, "Gör om trackingen", self.redo,
+                     "Annars återanvänds den färdiga trackingen och bara scenerna skapas på nytt (snabbt).")
+        return page
+
+    # ------------------------------------------------------------ videos
+
+    def _refresh_list(self, select: int | None = None):
+        keep = list(self.video_list.curselection())
+        self.video_list.delete(0, "end")
+        for j in self.videos:
+            self.video_list.insert("end", self._label(j))
+        for i in ([select] if select is not None else keep):
+            if 0 <= i < len(self.videos):
+                self.video_list.selection_set(i)
+        if self.videos:
+            self.empty_hint.place_forget()
+        else:
+            self.empty_hint.place(relx=0.5, rely=0.5, anchor="center")
+        n = len(self.videos)
+        self.count_label.configure(text="" if not n else f"{n} film" if n == 1 else f"{n} filmer")
+
+    @staticmethod
+    def _label(job: Job) -> str:
+        name = os.path.basename(job.video)
+        if job.trimmed:
+            return f"  {name}   ✂ {job.start or 1}–{job.end or 'slut'}"
+        return f"  {name}"
+
+    def _on_select(self, _event=None):
+        sel = self.video_list.curselection()
+        job = self.videos[sel[0]] if sel else None
+        if job is not self.trim.job:
+            self.trim.set_job(job)
+        if job is not None:
+            self.tabs.select(self.trim)
+
+    def _on_trim_change(self, job: Job):
+        i = self.videos.index(job)
+        self.video_list.delete(i)
+        self.video_list.insert(i, self._label(job))
+        self.video_list.selection_set(i)
+
+    def _on_key(self, event):
+        w = event.widget
+        if isinstance(w, (tk.Entry, ttk.Entry, ttk.Spinbox, ttk.Combobox, tk.Text)):
+            return
+        if str(self.tabs.select()) != str(self.trim):
+            return
+        if self.trim.handle_key(event):
+            return "break"
 
     def _detect_blender(self):
         exe = tools.find_blender()
@@ -273,6 +383,8 @@ class App(_BaseTk):
         self.blender_btn.configure(state=state)
 
     def _add_videos(self):
+        if self.worker and self.worker.is_alive():
+            return
         patterns = tuple(f"*{e}" for e in sorted(VIDEO_EXTS))
         if not tools.IS_WINDOWS:  # Windows ignores case anyway
             patterns += tuple(p.upper() for p in patterns)
@@ -286,20 +398,24 @@ class App(_BaseTk):
 
     def _add_files(self, paths):
         added = 0
+        first_new = len(self.videos)
         for f in video_files_in(paths):
             if f not in (j.video for j in self.videos):
                 self.videos.append(Job(f))
-                self.video_list.insert("end", self._label(self.videos[-1]))
                 added += 1
         if paths:
             first = os.path.normpath(paths[0])
             self.last_dir = first if os.path.isdir(first) else os.path.dirname(first)
+        if added:
+            self.video_list.selection_clear(0, "end")
+            self._refresh_list(select=first_new)
+            self._on_select()
         return added
 
     def _enable_drop(self):
         if not DND_FILES:
             return
-        for w in (self, self.video_list):
+        for w in (self, self.video_list, self.empty_hint, self.trim.view):
             try:
                 w.drop_target_register(DND_FILES)
                 w.dnd_bind("<<Drop>>", self._on_drop)
@@ -313,60 +429,41 @@ class App(_BaseTk):
         self._add_files(list(self.tk.splitlist(event.data)))
         return event.action
 
-    @staticmethod
-    def _label(job: Job) -> str:
-        if job.trimmed:
-            return f"{job.video}    ✂ bildruta {job.start or 1}–{job.end or 'slut'}"
-        return job.video
-
-    def _trim(self):
-        sel = self.video_list.curselection()
-        if not sel:
-            if len(self.videos) == 1:
-                sel = (0,)
-            else:
-                messagebox.showinfo("COLMAP Tracker", "Markera filmen du vill trimma.")
-                return
-        i = sel[0]
-        job = self.videos[i]
-        if not os.path.isfile(job.video):
-            messagebox.showerror("COLMAP Tracker", f"Filmen finns inte:\n{job.video}")
-            return
-        ffmpeg, ffprobe = tools.find_ffmpeg()
-        if not ffmpeg:
-            messagebox.showerror("COLMAP Tracker", "Hittar inte ffmpeg, kan inte visa filmen.")
-            return
-        dlg = TrimDialog(self, job, ffmpeg, ffprobe)
-        self.wait_window(dlg)
-        if dlg.result is not None:
-            job.start, job.end = dlg.result
-            self.video_list.delete(i)
-            self.video_list.insert(i, self._label(job))
-            self.video_list.selection_set(i)
-
     def _remove_videos(self):
-        for i in reversed(self.video_list.curselection()):
-            self.video_list.delete(i)
+        if self.worker and self.worker.is_alive():
+            return
+        sel = self.video_list.curselection()
+        for i in reversed(sel):
             del self.videos[i]
+        self.video_list.selection_clear(0, "end")
+        nxt = min(sel[0], len(self.videos) - 1) if sel and self.videos else None
+        self._refresh_list(select=nxt)
+        self._on_select()
 
     def _clear_videos(self):
-        self.video_list.delete(0, "end")
+        if self.worker and self.worker.is_alive():
+            return
         self.videos.clear()
+        self._refresh_list()
+        self._on_select()
 
     def _pick_out(self):
-        d = filedialog.askdirectory(title="Spara resultatet i", initialdir=self.out_dir.get() or str(Path.home()))
+        d = filedialog.askdirectory(parent=self, title="Spara resultatet i",
+                                    initialdir=self.out_dir.get() or str(Path.home()))
         if d:
             self.out_dir.set(os.path.normpath(d))
 
     def _pick_blender(self):
         f = filedialog.askopenfilename(
-            title="Välj blender.exe",
+            parent=self, title="Välj blender.exe",
             filetypes=[("Blender", "blender.exe" if tools.IS_WINDOWS else "*"), ("Alla filer", "*.*")])
         if f:
             if os.path.basename(f).lower() == "blender-launcher.exe":
                 alt = os.path.join(os.path.dirname(f), "blender.exe")
                 f = alt if os.path.isfile(alt) else f
             self.blender_exe.set(os.path.normpath(f))
+
+    # ------------------------------------------------------------ run
 
     def _read_options(self) -> Options:
         return Options(
@@ -379,6 +476,8 @@ class App(_BaseTk):
             blender_exe=self.blender_exe.get().strip(),
             make_maya=self.make_maya.get(),
             upright=self.upright.get(),
+            make_ground=self.make_ground.get(),
+            make_mesh=self.make_mesh.get(),
             mapper=next((k for k, v in MAPPERS.items() if v == self.mapper.get()), "glomap"),
             redo=self.redo.get(),
         )
@@ -392,56 +491,63 @@ class App(_BaseTk):
             "output_dir": o.output_dir, "use_gpu": o.use_gpu, "max_image_size": o.max_image_size,
             "frame_step": o.frame_step, "overlap": o.overlap, "make_blender": o.make_blender,
             "blender_exe": o.blender_exe, "make_maya": o.make_maya, "upright": o.upright, "mapper": o.mapper,
-            "last_video_dir": self.last_dir,
+            "make_ground": o.make_ground, "make_mesh": o.make_mesh, "last_video_dir": self.last_dir,
         })
 
     def _start(self):
         if not self.videos:
-            messagebox.showinfo("COLMAP Tracker", "Lägg till minst en film först.")
+            messagebox.showinfo("COLMAP Tracker", "Lägg till minst en film först.", parent=self)
             return
         try:
             opts = self._read_options()
         except (tk.TclError, ValueError):
-            messagebox.showerror("COLMAP Tracker", "Kontrollera inställningarna, något värde är inte ett tal.")
+            self.tabs.select(2)
+            messagebox.showerror("COLMAP Tracker", "Kontrollera inställningarna, något värde är inte ett tal.",
+                                 parent=self)
             return
         if not opts.output_dir:
-            messagebox.showinfo("COLMAP Tracker", "Välj en mapp att spara resultatet i.")
+            self.tabs.select(1)
+            messagebox.showinfo("COLMAP Tracker", "Välj en mapp att spara resultatet i.", parent=self)
             return
         if not (opts.make_blender or opts.make_maya):
-            messagebox.showinfo("COLMAP Tracker", "Välj minst en scen att skapa (Blender eller Maya).")
+            self.tabs.select(1)
+            messagebox.showinfo("COLMAP Tracker", "Välj minst en scen att skapa (Blender eller Maya).", parent=self)
             return
         missing = [j.video for j in self.videos if not os.path.isfile(j.video)]
         if missing:
-            messagebox.showerror("COLMAP Tracker", "Filmen finns inte längre:\n" + "\n".join(missing))
+            messagebox.showerror("COLMAP Tracker", "Filmen finns inte längre:\n" + "\n".join(missing), parent=self)
             return
         self._save_settings()
         self._clear_log()
         self._set_running(True)
-        import time
-
         self._t0 = time.monotonic()
         self.pipeline = Pipeline(opts, lambda kind, **d: self.events.put((kind, d)))
-        self.worker = threading.Thread(target=self.pipeline.run, args=([Job(j.video, j.start, j.end) for j in self.videos],), daemon=True)
+        jobs = [Job(j.video, j.start, j.end) for j in self.videos]
+        self.worker = threading.Thread(target=self.pipeline.run, args=(jobs,), daemon=True)
         self.worker.start()
 
     def _cancel(self):
         if self.pipeline:
-            self.status.configure(text="Avbryter …")
+            self._status_text = "Avbryter …"
+            self.status.configure(text=self._status_text)
             self.pipeline.cancel()
 
     def _on_close(self):
         if self.worker and self.worker.is_alive():
-            if not messagebox.askyesno("COLMAP Tracker", "Ett jobb körs. Vill du avbryta det och stänga?"):
+            if not messagebox.askyesno("COLMAP Tracker", "Ett jobb körs. Vill du avbryta det och stänga?", parent=self):
                 return
             self.pipeline.cancel()
         self._save_settings()
+        self.trim.cleanup()
         self.destroy()
 
     def _set_running(self, running: bool):
         state = "disabled" if running else "normal"
-        for w in (self.btn_start, self.btn_add, self.btn_trim, self.btn_remove, self.btn_clear):
+        for w in (self.btn_start, self.btn_add, self.btn_remove, self.btn_clear):
             w.configure(state=state)
+        self.trim.locked = running
         self.btn_cancel.configure(state="normal" if running else "disabled")
+        self.status.configure(style="Status.TLabel")
         if not running:
             self.bar.stop()
             self.bar.configure(mode="determinate")
@@ -467,19 +573,14 @@ class App(_BaseTk):
         except queue.Empty:
             pass
         self._update_activity()
-        if self._t0 is not None and self._status_text:
-            import time
-
+        if self._t0 is not None:
             sec = int(time.monotonic() - self._t0)
             h, rem = divmod(sec, 3600)
-            clock = f"{h}:{rem // 60:02d}:{rem % 60:02d}" if h else f"{rem // 60}:{rem % 60:02d}"
-            self.status.configure(text=f"{self._status_text}   ⏱ {clock}")
+            self.clock.configure(text=f"⏱ {h}:{rem // 60:02d}:{rem % 60:02d}" if h else f"⏱ {rem // 60}:{rem % 60:02d}")
         self.after(100, self._poll)
 
     def _update_activity(self):
         """Once a second: CPU use of the running tool and its latest message."""
-        import time
-
         now = time.monotonic()
         if now - getattr(self, "_act_t", 0) < 1.0:
             return
@@ -502,22 +603,24 @@ class App(_BaseTk):
         quiet = int(time.time() - p.last_line_time) if p.last_line_time else 0
         parts = []
         if cpu is not None:
-            parts.append(f"Arbetar – processorn {cpu:.0f} %" if cpu >= 2 else f"Processorn {cpu:.0f} %")
+            parts.append(f"● Arbetar – processorn {cpu:.0f} %" if cpu >= 2 else f"Processorn {cpu:.0f} %")
         if p.last_line:
             line = p.last_line if len(p.last_line) <= 70 else p.last_line[:67] + "…"
             parts.append(f"senast: \"{line}\" ({fmt_age(quiet)} sedan)")
         text = "   ·   ".join(parts)
         warn = cpu is not None and cpu < 2 and quiet > 300
         if warn:
-            text = f"⚠ Inget har hänt på {fmt_age(quiet)} och processorn vilar. Det kan ha fastnat: tryck Avbryt och försök igen."
-        self.activity.configure(text=text, foreground="#b00" if warn else "#555")
+            text = (f"⚠ Inget har hänt på {fmt_age(quiet)} och processorn vilar. "
+                    "Det kan ha fastnat: tryck Avbryt och försök igen.")
+        self.activity.configure(text=text, style="Warn.TLabel" if warn else "Faint.TLabel")
 
     def _on_log(self, text):
         self._append_log(text)
 
     def _on_status(self, video, total, step, steps, name, text):
         self._step = (video, total, step, steps)
-        self._status_text = f"Film {video} av {total}: {name}  –  steg {step + 1} av {steps}: {text}"
+        prefix = f"Film {video} av {total}  ·  " if total > 1 else ""
+        self._status_text = f"{prefix}{name}  ·  steg {step + 1} av {steps}: {text}"
         self.status.configure(text=self._status_text)
         self._on_progress(0.0)
 
@@ -539,17 +642,18 @@ class App(_BaseTk):
         self._t0 = None
         self._status_text = ""
         if cancelled:
-            self.status.configure(text="Avbrutet.")
+            self.status.configure(text="Avbrutet.", style="Warn.TLabel")
             return
         self.bar["value"] = 1000 if ok else 0
         if failed:
-            self.status.configure(text=f"Klar: {len(ok)} lyckades, {len(failed)} misslyckades.")
+            self.status.configure(text=f"Klar: {len(ok)} lyckades, {len(failed)} misslyckades.", style="Error.TLabel")
             messagebox.showwarning("COLMAP Tracker",
-                                   f"{len(ok)} film(er) klara, {len(failed)} misslyckades.\nSe loggen för detaljer.")
+                                   f"{len(ok)} film(er) klara, {len(failed)} misslyckades.\n"
+                                   "Se fliken Logg för detaljer.", parent=self)
         else:
-            self.status.configure(text=f"Klar! {len(ok)} film(er) trackade.")
+            self.status.configure(text=f"✔  Klar! {len(ok)} film(er) trackade.", style="Ok.TLabel")
             self.bell()
-            if messagebox.askyesno("COLMAP Tracker", "Klart! Vill du öppna mappen med resultatet?"):
+            if messagebox.askyesno("COLMAP Tracker", "Klart! Vill du öppna mappen med resultatet?", parent=self):
                 open_folder(self.out_dir.get())
 
 
