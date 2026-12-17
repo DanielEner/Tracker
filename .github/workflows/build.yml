@@ -34,14 +34,14 @@ jobs:
       - name: Upload the app
         uses: actions/upload-artifact@v4
         with:
-          name: ColmapTracker-win64
-          path: dist/ColmapTracker-win64.zip
+          name: UltimateTrackerOverlord-win64
+          path: dist/UltimateTrackerOverlord-win64.zip
           compression-level: 0
 
       - name: Test the window (the add-videos dialog opens)
         run: |
           python -m pip install pywinauto
-          python packaging\gui_test.py dist\ColmapTracker\ColmapTracker.exe
+          python packaging\gui_test.py dist\UltimateTrackerOverlord\UltimateTrackerOverlord.exe
 
       # ---------- test the finished app on a short clip (no GPU here: CPU path)
       - name: Install Blender for the test
@@ -50,9 +50,9 @@ jobs:
 
       - name: Test the app end to end
         run: |
-          $out = Join-Path $env:RUNNER_TEMP "Scener åäö"
+          $out = Join-Path $env:RUNNER_TEMP "Scenes åäö"
           $log = Join-Path $env:RUNNER_TEMP "test.log"
-          $exe = "dist\ColmapTracker\ColmapTracker.exe"
+          $exe = "dist\UltimateTrackerOverlord\UltimateTrackerOverlord.exe"
           $argList = @("--cli", "`"$PWD\dev\test_clip.mp4`"", "-o", "`"$out`"", "--log", "`"$log`"")
           $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru
           Get-Content $log -Encoding utf8
@@ -62,16 +62,16 @@ jobs:
           if (-not (Test-Path (Join-Path $scene "test_clip.ma"))) { throw "No Maya scene" }
           if (-not (Test-Path (Join-Path $scene "test_clip.blend"))) { throw "No Blender scene" }
           if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
-          if (Select-String -Path $log -Pattern "GLOMAP saknas|GLOMAP misslyckades" -Quiet) { throw "GLOMAP was not used" }
+          if (Select-String -Path $log -Pattern "GLOMAP not found|GLOMAP failed" -Quiet) { throw "GLOMAP was not used" }
           if (-not (Select-String -Path $log -Pattern "global_mapper" -Quiet)) { throw "COLMAP's built-in GLOMAP was not used" }
-          if (-not (Select-String -Path $log -Pattern "Markplan hittat" -Quiet)) { throw "No ground plane found" }
+          if (-not (Select-String -Path $log -Pattern "Ground plane found" -Quiet)) { throw "No ground plane found" }
 
       - name: Test the classic COLMAP mapper and the reference mesh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "colmap-mapper"
           $log = Join-Path $env:RUNNER_TEMP "test-colmap.log"
           $argList = @("--cli", "`"$PWD\dev\test_clip.mp4`"", "-o", "`"$out`"", "--log", "`"$log`"", "--mapper", "colmap", "--no-blender", "--mesh")
-          $p = Start-Process -FilePath "dist\ColmapTracker\ColmapTracker.exe" -ArgumentList $argList -Wait -PassThru
+          $p = Start-Process -FilePath "dist\UltimateTrackerOverlord\UltimateTrackerOverlord.exe" -ArgumentList $argList -Wait -PassThru
           Get-Content $log -Encoding utf8
           if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
           if (-not (Test-Path (Join-Path $out "test_clip\test_clip_mesh_maya.obj"))) { throw "No reference mesh" }
@@ -83,9 +83,9 @@ jobs:
           name: test-result
           path: |
             ${{ runner.temp }}/test.log
-            ${{ runner.temp }}/Scener åäö/test_clip/*.ma
-            ${{ runner.temp }}/Scener åäö/test_clip/*.blend
-            ${{ runner.temp }}/Scener åäö/test_clip/colmap_tracker.log
+            ${{ runner.temp }}/Scenes åäö/test_clip/*.ma
+            ${{ runner.temp }}/Scenes åäö/test_clip/*.blend
+            ${{ runner.temp }}/Scenes åäö/test_clip/tracker.log
 
       - name: Publish a release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -95,7 +95,7 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist\ColmapTracker-win64.zip --clobber
+            gh release upload $tag dist\UltimateTrackerOverlord-win64.zip --clobber
           } else {
-            gh release create $tag dist\ColmapTracker-win64.zip --title "COLMAP Tracker $tag" --notes "Packa upp zip-filen och starta ColmapTracker.exe."
+            gh release create $tag dist\UltimateTrackerOverlord-win64.zip --title "Ultimate Tracker Overlord $tag" --notes "Unzip and start UltimateTrackerOverlord.exe."
           }

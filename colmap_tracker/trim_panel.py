@@ -95,15 +95,15 @@ class TrimPanel(ttk.Frame):
 
         tr = ttk.Frame(ctl)
         tr.grid(row=0, column=4, sticky="e")
-        btn(tr, "[  Start här  (I)", self.set_in).pack(side="left")
-        btn(tr, "Slut här  (O)  ]", self.set_out).pack(side="left", padx=(4, 0))
-        btn(tr, "Ingen trimning", self.reset).pack(side="left", padx=(10, 0))
+        btn(tr, "[  Set in  (I)", self.set_in).pack(side="left")
+        btn(tr, "Set out  (O)  ]", self.set_out).pack(side="left", padx=(4, 0))
+        btn(tr, "No trim", self.reset).pack(side="left", padx=(10, 0))
 
         self.info = ttk.Label(self, text="", style="Dim.TLabel")
         self.info.grid(row=4, column=0, sticky="w", pady=(8, 0))
         self.keys = ttk.Label(self, style="Faint.TLabel",
-                              text="Klicka eller dra i tidslinjen  •  dra de orange kanterna för att trimma  •  "
-                                   "← →: en bildruta  •  Skift: tio  •  I / O: start / slut")
+                              text="Click or drag in the timeline  •  drag the orange edges to trim  •  "
+                                   "← →: one frame  •  Shift: ten  •  I / O: in / out")
         self.keys.grid(row=5, column=0, sticky="w", pady=(2, 0))
 
     # ------------------------------------------------------------ job
@@ -115,7 +115,7 @@ class TrimPanel(ttk.Frame):
         for b in self.buttons:
             b.configure(state=state)
         if job is None:
-            self.title.configure(text="Ingen film vald")
+            self.title.configure(text="No video selected")
             self.meta.configure(text="")
             self.pos.configure(text="")
             self.info.configure(text="")
@@ -131,7 +131,7 @@ class TrimPanel(ttk.Frame):
         self.fps, self.total = self._info_cache[job.video]
         self.total = max(1, self.total)
         dur = self.total / self.fps if self.fps else 0
-        self.meta.configure(text=f"{self.total} bildrutor  ·  {self.fps:.3g} fps  ·  {timecode(self.total + 1, self.fps)}"
+        self.meta.configure(text=f"{self.total} frames  ·  {self.fps:.3g} fps  ·  {timecode(self.total + 1, self.fps)}"
                             if dur else "")
         self.cur = job.start or 1
         self._update_info()
@@ -211,11 +211,11 @@ class TrimPanel(ttk.Frame):
         n = e - s + 1
         sec = n / self.fps if self.fps else 0
         if s == 1 and e == self.total:
-            self.info.configure(text=f"Hela filmen trackas: {n} bildrutor ({sec:.1f} s).", style="Dim.TLabel")
+            self.info.configure(text=f"The whole video is tracked: {n} frames ({sec:.1f} s).", style="Dim.TLabel")
         else:
             self.info.configure(
-                text=f"✂  Bildruta {s}–{e} trackas: {n} av {self.total} ({sec:.1f} s, {100 * n / self.total:.0f} %). "
-                     f"Scenen behåller filmens bildrutenummer.", style="Warn.TLabel")
+                text=f"✂  Frames {s}–{e} are tracked: {n} of {self.total} ({sec:.1f} s, {100 * n / self.total:.0f} %). "
+                     f"The scene keeps the video's frame numbers.", style="Warn.TLabel")
         self._draw_timeline()
 
     # ------------------------------------------------------------ timeline
@@ -311,12 +311,12 @@ class TrimPanel(ttk.Frame):
             return
         if not self.job:
             c.create_rectangle(24, 24, w - 24, h - 24, outline=T.BORDER, dash=(6, 4), width=2)
-            c.create_text(w // 2, h // 2 - 14, text="Dra och släpp filmer här", fill=T.TEXT,
+            c.create_text(w // 2, h // 2 - 14, text="Drop videos here", fill=T.TEXT,
                           font=T.ui_font(14, "bold"))
-            c.create_text(w // 2, h // 2 + 16, text="eller klicka för att välja filer", fill=T.TEXT_DIM,
+            c.create_text(w // 2, h // 2 + 16, text="or click to choose files", fill=T.TEXT_DIM,
                           font=T.ui_font(10))
         else:
-            c.create_text(w // 2, h // 2, text="Laddar …", fill=T.TEXT_DIM, font=T.ui_font(10))
+            c.create_text(w // 2, h // 2, text="Loading …", fill=T.TEXT_DIM, font=T.ui_font(10))
 
     def _show(self, frame: int, delay: int = 60):
         self.pos.configure(text=f"{timecode(frame, self.fps)}   ·   {frame} / {self.total}")

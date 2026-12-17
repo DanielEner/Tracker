@@ -1,3 +1,4 @@
-"""COLMAP Tracker: video in, tracked camera out (Blender and Maya scenes)."""
+"""Ultimate Tracker Overlord: video in, tracked camera out (Maya and Blender scenes)."""
 
-__version__ = "1.2.0"
+APP_NAME = "Ultimate Tracker Overlord"
+__version__ = "1.2.1"

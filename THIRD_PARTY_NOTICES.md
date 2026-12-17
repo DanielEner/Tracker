@@ -1,18 +1,20 @@
-# Tredjepartsprogram i COLMAP Tracker
+# Third-party software in Ultimate Tracker Overlord
 
-COLMAP Tracker innehåller följande program. Var och en har sin egen licens,
-som följer med i respektive mapp under `tools\`.
+Ultimate Tracker Overlord includes the following programs. Each has its own licence,
+which is included in its folder under `tools\`.
 
-| Program | Används till | Licens | Källa |
+| Program | Used for | Licence | Source |
 |---|---|---|---|
-| COLMAP 4.2.1 | Tracking (structure-from-motion), med GLOMAP inbyggt | BSD 3-clause | https://github.com/colmap/colmap |
-| FFmpeg (LGPL-bygge från BtbN) | Film till bildsekvens | LGPL 2.1 eller senare | https://ffmpeg.org, https://github.com/BtbN/FFmpeg-Builds |
-| Photogrammetry Importer (Sebastian Bullinger) | Bygger Blender-scenen | MIT | https://github.com/SBCV/Blender-Addon-Photogrammetry-Importer |
-| Python och tkinter (via PyInstaller) | Själva appen | PSF / Tcl/Tk-licenser | https://python.org |
+| COLMAP 4.2.1 | Tracking (structure-from-motion), with GLOMAP built in | BSD 3-clause | https://github.com/colmap/colmap |
+| FFmpeg (LGPL build by BtbN) | Video to image sequence | LGPL 2.1 or later | https://ffmpeg.org, https://github.com/BtbN/FFmpeg-Builds |
+| Photogrammetry Importer (Sebastian Bullinger) | Builds the Blender scene | MIT | https://github.com/SBCV/Blender-Addon-Photogrammetry-Importer |
+| tkinterdnd2 / tkdnd | Drag and drop | MIT / BSD | https://github.com/Eliav2/tkinterdnd2 |
+| psutil | Shows that the tools are working | BSD 3-clause | https://github.com/giampaolo/psutil |
+| Python and tkinter (via PyInstaller) | The app itself | PSF / Tcl/Tk licences | https://python.org |
 
-Arbetsflödet (bildrutor, SIFT-punkter, sekventiell matchning, mapper)
-bygger på polyfjords skript *batch_reconstruct.bat*:
+The workflow (frames, SIFT features, sequential matching, mapper) is based on
+polyfjord's script *batch_reconstruct.bat*:
 https://gist.github.com/polyfjord/4ed7e8988bdb9674145f1c270440200d
 
-Blender och Maya ingår inte. Blender används om det finns installerat.
-Maya-scenen skrivs direkt som en textfil.
+Maya and Blender are not included. Blender is used if it is installed.
+The Maya scene is written directly as a text file.

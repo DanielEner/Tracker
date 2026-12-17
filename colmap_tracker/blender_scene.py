@@ -41,7 +41,7 @@ def enable_addon(parent):
         sys.path.insert(0, parent)
     mod = addon_utils.enable(ADDON, default_set=True, persistent=True)
     if mod is None or not hasattr(bpy.ops.import_scene, "colmap_model"):
-        raise RuntimeError("Kunde inte aktivera Photogrammetry Importer i Blender.")
+        raise RuntimeError("Could not enable Photogrammetry Importer in Blender.")
 
 
 def fcurves_of(id_data):
@@ -94,7 +94,7 @@ def srgb_to_linear(c):
 
 
 def point_material():
-    mat = bpy.data.materials.new("COLMAP Points")
+    mat = bpy.data.materials.new("Ultimate Point Cloud")
     mat.use_nodes = True
     nt = mat.node_tree
     for n in list(nt.nodes):
@@ -110,7 +110,7 @@ def point_material():
 
 
 def points_node_group(radius, material):
-    ng = bpy.data.node_groups.new("COLMAP Points", "GeometryNodeTree")
+    ng = bpy.data.node_groups.new("Ultimate Point Cloud", "GeometryNodeTree")
     if hasattr(ng, "interface"):  # Blender 4.0+
         ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
         ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -134,7 +134,7 @@ def add_point_cloud(model_dir, collection, camera):
     coords, colors = read_points(model_dir)
     if not coords:
         return None
-    mesh = bpy.data.meshes.new("COLMAP Points")
+    mesh = bpy.data.meshes.new("Ultimate Point Cloud")
     mesh.from_pydata(coords, [], [])
     attr = mesh.attributes.new(name="point_color", type="FLOAT_COLOR", domain="POINT")
     flat = []
@@ -142,7 +142,7 @@ def add_point_cloud(model_dir, collection, camera):
         flat += [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1.0]
     attr.data.foreach_set("color", flat)
     mesh.update()
-    obj = bpy.data.objects.new("COLMAP Points", mesh)
+    obj = bpy.data.objects.new("Ultimate Point Cloud", mesh)
     collection.objects.link(obj)
     # Point size from the typical distance between the camera and the points.
     cam_pos = camera.matrix_world.translation
@@ -155,16 +155,16 @@ def add_point_cloud(model_dir, collection, camera):
 
 def add_ground(corners, collection):
     """The ground as a shadow catcher: renders only the shadows cast on it (Cycles)."""
-    me = bpy.data.meshes.new("Ground")
+    me = bpy.data.meshes.new("Ultimate Shadow Catcher")
     me.from_pydata(corners, [], [(0, 1, 2, 3)])
     me.update()
     uv = me.uv_layers.new(name="UVMap")
     for li, co in zip(me.polygons[0].loop_indices, ((0, 0), (1, 0), (1, 1), (0, 1))):
         uv.data[li].uv = co
-    mat = bpy.data.materials.new("Ground")
+    mat = bpy.data.materials.new("Ultimate Shadow Catcher")
     mat.diffuse_color = (0.5, 0.5, 0.5, 0.35)  # see-through in the viewport
     me.materials.append(mat)
-    obj = bpy.data.objects.new("Shadow Catcher", me)
+    obj = bpy.data.objects.new("Ultimate Shadow Catcher", me)
     collection.objects.link(obj)
     obj.is_shadow_catcher = True
     obj.show_transparent = True
@@ -176,7 +176,7 @@ def add_mesh(path, collection):
     bpy.ops.wm.obj_import(filepath=path, forward_axis="Y", up_axis="Z")  # keep the coordinates as they are
     new = [o for o in bpy.data.objects if o not in before]
     for obj in new:
-        obj.name = "Reference Mesh"
+        obj.name = "Ultimate Mesh"
         for c in list(obj.users_collection):
             c.objects.unlink(obj)
         collection.objects.link(obj)
@@ -213,10 +213,13 @@ def main():
     anim_cam = next((o for o in bpy.data.objects if o.type == "CAMERA"), None)
     if anim_cam is None:
         raise RuntimeError("Ingen animerad kamera skapades.")
-    anim_cam.name = "COLMAP Camera"
+    anim_cam.name = "Ultimate Camera"
+    anim_cam.data.name = "Ultimate Camera"
     scene.camera = anim_cam
     scene.frame_set(1)
     coll = anim_cam.users_collection[0]
+    if coll is not scene.collection:
+        coll.name = "Ultimate Tracker Overlord"
     add_point_cloud(os.path.abspath(a.model), coll, anim_cam)
     if a.ground:
         g = [float(x) for x in a.ground.split(",")]
@@ -230,7 +233,7 @@ def main():
             print(f"Warning: could not add the mesh: {e}")
 
     # Group everything under one empty, turned upright.
-    root = bpy.data.objects.new("COLMAP Scene", None)
+    root = bpy.data.objects.new("Ultimate Scene", None)
     root.empty_display_type = "ARROWS"
     coll.objects.link(root)
     if a.matrix:
@@ -263,7 +266,7 @@ def main():
     bpy.ops.wm.save_as_mainfile(filepath=out)
     bpy.ops.file.make_paths_relative()
     bpy.ops.wm.save_as_mainfile(filepath=out)
-    print(f"COLMAP_TRACKER_SAVED {out}")
+    print(f"UTO_SAVED {out}")
 
 
 if __name__ == "__main__":

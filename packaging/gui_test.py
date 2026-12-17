@@ -1,6 +1,6 @@
-"""CI check on Windows: the app starts and "Lägg till filmer" opens the file dialog.
+"""CI check on Windows: the app starts and "Add" opens the file dialog.
 
-python packaging/gui_test.py dist/ColmapTracker/ColmapTracker.exe
+python packaging/gui_test.py dist/UltimateTrackerOverlord/UltimateTrackerOverlord.exe
 """
 
 import os
@@ -24,15 +24,15 @@ for _ in range(60):
         print("The app exited with code", proc.returncode)
         break
     titles = [w.window_text() for w in Desktop(backend="win32").windows() if w.window_text()]
-    main_ok = main_ok or any(t.startswith("COLMAP Tracker") for t in titles)
-    dialog = next((w for w in Desktop(backend="win32").windows() if w.window_text() == "Välj filmer"), None)
+    main_ok = main_ok or any(t.startswith("Ultimate Tracker Overlord") for t in titles)
+    dialog = next((w for w in Desktop(backend="win32").windows() if w.window_text() == "Choose videos"), None)
     if dialog:
         break
 
 print("Top-level windows:", titles)
 print("Main window:", "yes" if main_ok else "NO")
 print("File dialog:", "yes" if dialog else "NO")
-err = os.path.join(appdata, "COLMAP Tracker", "error.log")
+err = os.path.join(appdata, "Ultimate Tracker Overlord", "error.log")
 if os.path.isfile(err):
     print("error.log:")
     print(open(err, encoding="utf-8").read())

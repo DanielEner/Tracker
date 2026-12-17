@@ -76,7 +76,7 @@ def write_obj(path: str, verts, faces, uvs, texture_path: str | None, transform=
     base = os.path.splitext(path)[0]
     mtl_name = os.path.basename(base) + ".mtl"
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("# COLMAP Tracker textured mesh\n")
+        fh.write("# Ultimate Tracker Overlord reference mesh\n")
         fh.write(f"mtllib {mtl_name}\n")
         for v in verts:
             if transform:
@@ -88,7 +88,8 @@ def write_obj(path: str, verts, faces, uvs, texture_path: str | None, transform=
             for tex in uvs:
                 for u, w in tex:
                     fh.write(f"vt {u:.6g} {w:.6g}\n")
-        fh.write("usemtl colmap_texture\n")
+        fh.write("o Ultimate_Mesh\n")
+        fh.write("usemtl Ultimate_MeshTexture\n")
         t = 1
         for face, tex in zip(faces, uvs):
             if has_uv and len(tex) == len(face):
@@ -98,7 +99,7 @@ def write_obj(path: str, verts, faces, uvs, texture_path: str | None, transform=
                 fh.write("f " + " ".join(str(i + 1) for i in face) + "\n")
                 t += len(tex)
     with open(base + ".mtl", "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("newmtl colmap_texture\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nillum 1\n")
+        fh.write("newmtl Ultimate_MeshTexture\nKa 1 1 1\nKd 1 1 1\nKs 0 0 0\nillum 1\n")
         if texture_path:
             rel = os.path.relpath(texture_path, os.path.dirname(path)).replace("\\", "/")
             fh.write(f"map_Kd {rel}\n")

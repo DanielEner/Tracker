@@ -43,8 +43,18 @@ def resource_path(name: str) -> Path:
 
 
 def settings_path() -> Path:
-    base = os.environ.get("APPDATA") or os.path.join(Path.home(), ".config")
-    return Path(base) / "COLMAP Tracker" / "settings.json"
+    from . import APP_NAME
+
+    base = Path(os.environ.get("APPDATA") or os.path.join(Path.home(), ".config"))
+    p = base / APP_NAME / "settings.json"
+    old = base / "COLMAP Tracker" / "settings.json"  # the app's name before 1.2.1
+    if not p.exists() and old.is_file():
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(old.read_bytes())
+        except OSError:
+            return old
+    return p
 
 
 def load_settings() -> dict:
@@ -153,7 +163,7 @@ def _find_build(name: str, label: str, log) -> Colmap | None:
         c = Colmap(exe, cuda)
         if c.run_ok():
             return c
-        log(f"   {label} i {exe} gick inte att starta, provar nästa.")
+        log(f"   {label} in {exe} would not start, trying the next one.")
     return None
 
 

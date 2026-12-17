@@ -1,4 +1,4 @@
-# PyInstaller spec: builds dist\ColmapTracker\ColmapTracker.exe (one folder).
+# PyInstaller spec: builds dist\UltimateTrackerOverlord\UltimateTrackerOverlord.exe (one folder).
 # The tools in vendor\ are copied next to it as tools\ by build.ps1.
 from pathlib import Path
 
@@ -19,8 +19,8 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="ColmapTracker",
+    name="UltimateTrackerOverlord",
     console=False,
     icon=str(root / "packaging" / "icon.ico"),
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="ColmapTracker")
+coll = COLLECT(exe, a.binaries, a.datas, name="UltimateTrackerOverlord")

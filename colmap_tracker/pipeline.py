@@ -23,7 +23,7 @@ from .maya_export import write_maya_scene
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".mxf", ".webm", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"}
 FRAME_PATTERN = "frame.%06d.jpg"
 GLOG_PREFIX = re.compile(r"^[IWEF]\d{8} [\d:.]+\s+\d+ [^\]]+\] ")
-STEPS = ["Bildrutor", "Hittar punkter", "Matchar", "Rekonstruerar", "Skapar scener"]
+STEPS = ["Extracting frames", "Finding features", "Matching", "Solving the camera", "Building scenes"]
 
 
 @dataclass
@@ -177,7 +177,7 @@ class Pipeline:
             self._logfile.flush()
         self._check()
         if code != 0:
-            self.emit("log", text="      Sista raderna från verktyget:")
+            self.emit("log", text="      Last lines from the tool:")
             for t in tail[-8:]:
                 self.emit("log", text="        " + GLOG_PREFIX.sub("", t)[-200:])
         return code
@@ -195,14 +195,14 @@ class Pipeline:
         videos = [j.video for j in jobs]
         ok, failed = [], []
         try:
-            self.log("Letar efter verktyg …")
+            self.log("Looking for tools …")
             self.ffmpeg, self.ffprobe = tools.find_ffmpeg()
             if not self.ffmpeg:
-                raise StepFailed("Hittar inte ffmpeg.")
+                raise StepFailed("FFmpeg not found.")
             self.colmap = tools.find_colmap(self.log)
             if not self.colmap:
-                raise StepFailed("Hittar ingen COLMAP som går att starta.")
-            kind = {True: " (med CUDA)", False: " (utan CUDA)", None: ""}[self.colmap.cuda]
+                raise StepFailed("No working COLMAP found.")
+            kind = {True: " (CUDA)", False: " (no CUDA)", None: ""}[self.colmap.cuda]
             self.log(f"   COLMAP{kind}: {self.colmap.exe}")
             self.log(f"   FFmpeg: {self.ffmpeg}")
             self.glomap = None  # (tool, command, gpu option names) for global reconstruction
@@ -210,14 +210,14 @@ class Pipeline:
                 if self.colmap.has_command("global_mapper"):  # COLMAP 4: GLOMAP is built in
                     self.glomap = (self.colmap, "global_mapper",
                                    ["GlobalMapper.gp_use_gpu", "GlobalMapper.ba_ceres_use_gpu"])
-                    self.log("   Global rekonstruktion: COLMAP global_mapper (GLOMAP)")
+                    self.log("   Global reconstruction: COLMAP global_mapper (GLOMAP)")
                 else:
                     g = tools.find_glomap(self.log)
                     if g:
                         self.glomap = (g, "mapper", ["GlobalPositioning.use_gpu", "BundleAdjustment.use_gpu"])
                         self.log(f"   GLOMAP: {g.exe}")
                     else:
-                        self.log("   GLOMAP saknas, använder COLMAP:s mapper i stället.")
+                        self.log("   GLOMAP not found, using COLMAP's incremental mapper instead.")
             if self.o.make_blender:
                 self._prepare_blender()
             os.makedirs(self.o.output_dir, exist_ok=True)
@@ -227,7 +227,7 @@ class Pipeline:
                 video = job.video
                 self._check()
                 self.log("")
-                trim = f"  (bildruta {job.start or 1}–{job.end or 'slut'})" if job.trimmed else ""
+                trim = f"  (frames {job.start or 1}–{job.end or 'end'})" if job.trimmed else ""
                 self.log(f"[{i}/{len(videos)}] {os.path.basename(video)}{trim}")
                 try:
                     results = self._process(job, name, i, len(videos))
@@ -241,7 +241,7 @@ class Pipeline:
                         self._logfile = None
         except Cancelled:
             self.log("")
-            self.log("Avbrutet.")
+            self.log("Cancelled.")
             self.emit("finished", ok=ok, failed=failed, cancelled=True)
             return
         except StepFailed as e:
@@ -250,7 +250,7 @@ class Pipeline:
         except Exception as e:  # keep the window alive on unexpected errors
             import traceback
 
-            self.log("✖ Oväntat fel: " + "".join(traceback.format_exception_only(type(e), e)).strip())
+            self.log("✖ Unexpected error: " + "".join(traceback.format_exception_only(type(e), e)).strip())
             self.log(traceback.format_exc())
             failed.append(("", str(e)))
         self.emit("finished", ok=ok, failed=failed, cancelled=False)
@@ -267,14 +267,14 @@ class Pipeline:
     def _prepare_blender(self):
         exe = self.o.blender_exe or tools.find_blender()
         if not exe or not os.path.isfile(exe):
-            raise StepFailed("Hittar inte Blender. Välj blender.exe under Inställningar, "
-                             "eller bocka ur Blender-scen.")
+            raise StepFailed("Blender not found. Choose blender.exe on the Scenes tab, "
+                             "or untick the Blender scene.")
         self.blender = exe
         self.addon_dir = tools.blender_addon_dir()
         if not self.addon_dir:
-            raise StepFailed("Blender-tillägget (Photogrammetry Importer) saknas i appen.")
+            raise StepFailed("The Blender add-on (Photogrammetry Importer) is missing from the app.")
         ver = tools.blender_version(exe)
-        self.log(f"   Blender {ver or '(okänd version)'}: {exe}")
+        self.log(f"   Blender {ver or '(unknown version)'}: {exe}")
 
     # ------------------------------------------------------------ one video
 
@@ -289,12 +289,12 @@ class Pipeline:
 
         model_dir = None if self.o.redo else self._best_model(sparse)
         if model_dir and old_trim != job.trim_key():
-            self.log("   Trimningen har ändrats, gör om trackingen.")
+            self.log("   The trim has changed, tracking again.")
             model_dir = None
         if model_dir and len(list(images.glob("frame.*.jpg"))) > 0:
-            self.log("   ↻ Trackingen finns redan, skapar bara scenerna på nytt.")
+            self.log("   ↻ Already tracked, only rebuilding the scenes.")
             scene.mkdir(parents=True, exist_ok=True)
-            self._logfile = open(scene / "colmap_tracker.log", "a", encoding="utf-8")
+            self._logfile = open(scene / "tracker.log", "a", encoding="utf-8")
         else:
             for p in (images, sparse):
                 shutil.rmtree(p, ignore_errors=True)
@@ -303,15 +303,15 @@ class Pipeline:
                     p.unlink()
             images.mkdir(parents=True, exist_ok=True)
             sparse.mkdir(parents=True, exist_ok=True)
-            self._logfile = open(scene / "colmap_tracker.log", "w", encoding="utf-8")
+            self._logfile = open(scene / "tracker.log", "w", encoding="utf-8")
             self._logfile.write(f"Video: {video}\n")
             self._extract_frames(job, images, n, total)
             trim_file.write_text(job.trim_key() + "\n", encoding="utf-8")
             self._colmap(scene, n, total)
             model_dir = self._best_model(sparse)
             if not model_dir:
-                raise StepFailed("COLMAP kunde inte rekonstruera kameran. Prova en film med mer "
-                                 "rörelse sidledes och mer struktur i bilden.")
+                raise StepFailed("COLMAP could not solve the camera. Try footage with more "
+                                 "sideways movement and more detail in the picture.")
 
         return self._export(video, name, scene, images, model_dir, n, total)
 
@@ -331,9 +331,9 @@ class Pipeline:
             if end:
                 trim_args += ["-frames:v", str(end - start + 1)]
             nframes = (end or nframes) - start + 1 if (end or nframes) else 0
-            self.log(f"   [1/5] Plockar ut bildruta {start}–{end or 'slut'} ({fps:.3f} fps) …")
+            self.log(f"   [1/5] Extracting frames {start}–{end or 'end'} ({fps:.3f} fps) …")
         else:
-            self.log(f"   [1/5] Plockar ut bildrutor ({fps:.3f} fps, ca {nframes} bildrutor) …")
+            self.log(f"   [1/5] Extracting frames ({fps:.3f} fps, about {nframes} frames) …")
         self._progress(0.0 if nframes else None)
 
         def on_line(line):
@@ -351,8 +351,8 @@ class Pipeline:
         )
         count = len(list(images.glob("frame.*.jpg")))
         if code != 0 or count == 0:
-            raise StepFailed("FFmpeg kunde inte plocka ut några bildrutor.")
-        self.log(f"      ✔ {count} bildrutor")
+            raise StepFailed("FFmpeg could not extract any frames.")
+        self.log(f"      ✔ {count} frames")
 
     def _colmap(self, scene: Path, n: int, total: int):
         c = self.colmap
@@ -365,7 +365,7 @@ class Pipeline:
         (scene / "image_list.txt").write_text("\n".join(used) + "\n", encoding="utf-8")
         nimg = len(used)
         if step > 1:
-            self.log(f"      Använder var {step}:e bildruta ({nimg} st).")
+            self.log(f"      Using 1 frame in {step} ({nimg} frames).")
 
         counter = re.compile(r"\[(\d+)/(\d+)")
 
@@ -382,7 +382,7 @@ class Pipeline:
         self._progress(0.0)
         gpu = self.o.use_gpu
         for attempt in (1, 2):
-            self.log(f"   [2/5] Hittar punkter i bilderna ({'GPU' if gpu else 'CPU'}) …")
+            self.log(f"   [2/5] Finding features in the frames ({'GPU' if gpu else 'CPU'}) …")
             cmd = [c.exe, "feature_extractor", *c.quiet("feature_extractor"),
                    "--database_path", "database.db",
                    "--image_path", "images",
@@ -396,24 +396,24 @@ class Pipeline:
             if code == 0:
                 break
             if gpu and attempt == 1:
-                self.log("      GPU fungerade inte, försöker med processorn i stället (tar längre tid).")
+                self.log("      The GPU did not work, using the CPU instead (slower).")
                 gpu = False
                 if (scene / "database.db").exists():
                     (scene / "database.db").unlink()
                 continue
-            raise StepFailed("COLMAP feature_extractor misslyckades.")
+            raise StepFailed("COLMAP feature_extractor failed.")
 
         # ---- 3) matching
         self._status(n, total, 2, scene.name)
         self._progress(0.0)
-        self.log("   [3/5] Matchar punkter mellan bildrutorna …")
+        self.log("   [3/5] Matching features between frames …")
         cmd = [c.exe, "sequential_matcher", *c.quiet("sequential_matcher"),
                "--database_path", "database.db",
                "--SequentialMatching.overlap", str(self.o.overlap),
                f"--{c.option('sequential_matcher', 'SiftMatching.use_gpu', 'FeatureMatching.use_gpu')}",
                "1" if gpu else "0"]
         if self._run(cmd, cwd=cwd, env=c.env, on_line=count_progress, show=show) != 0:
-            raise StepFailed("COLMAP sequential_matcher misslyckades.")
+            raise StepFailed("COLMAP sequential_matcher failed.")
 
         # ---- 4) mapper
         self._status(n, total, 3, scene.name)
@@ -421,7 +421,7 @@ class Pipeline:
         if not done:
             self._status(n, total, 3, scene.name)
             self._progress(0.0)
-            self.log("   [4/5] Räknar ut kamerans rörelse (COLMAP, kan ta lång tid för långa filmer) …")
+            self.log("   [4/5] Solving the camera (COLMAP, can take long for long shots) …")
             registered = re.compile(r"Registering image #\d+ \((\d+)\)")
 
             def mapper_progress(line):
@@ -429,40 +429,40 @@ class Pipeline:
                 if m:
                     k = int(m.group(1))
                     self._progress(min(1.0, k / max(1, nimg)))
-                    self._status(n, total, 3, scene.name, f"{STEPS[3]} – {k} av {nimg} bildrutor klara")
+                    self._status(n, total, 3, scene.name, f"{STEPS[3]} – {k} of {nimg} frames done")
 
             cmd = [c.exe, "mapper", *c.quiet("mapper"),
                    "--database_path", "database.db",
                    "--image_path", "images",
                    "--output_path", "sparse"]
             if self._run(cmd, cwd=cwd, env=c.env, on_line=mapper_progress, show=show) != 0:
-                raise StepFailed("COLMAP mapper misslyckades.")
+                raise StepFailed("COLMAP mapper failed.")
 
         self._convert_models(scene)
 
         best = self._best_model(scene / "sparse")
         if best:
             got = count_images(str(best))
-            self.log(f"      ✔ {got} av {nimg} bildrutor trackade")
+            self.log(f"      ✔ {got} of {nimg} frames tracked")
             if got < 0.8 * nimg:
-                self.log("      ⚠ En del bildrutor kunde inte trackas. Kameran interpoleras där, "
-                         "kontrollera resultatet.")
+                self.log("      ⚠ Some frames could not be tracked. The camera is interpolated there, "
+                         "check the result.")
 
     def _glomap(self, scene: Path, gpu: bool, n: int, total: int, show) -> bool:
         """Global reconstruction with GLOMAP. False: use COLMAP's mapper instead."""
         g, command, gpu_flags = self.glomap
         stages = {
-            "preprocessing": "förbereder",
-            "view graph calibration": "kalibrerar",
-            "relative pose estimation": "relativa positioner",
-            "rotation averaging": "rotationer",
-            "track establishment": "punktspår",
-            "global positioning": "positioner",
-            "bundle adjustment": "finjusterar",
-            "iterative bundle adjustment": "finjusterar",
-            "retriangulation": "triangulerar om",
-            "iterative retriangulation and refinement": "triangulerar om",
-            "postprocessing": "avslutar",
+            "preprocessing": "preparing",
+            "view graph calibration": "calibrating",
+            "relative pose estimation": "relative poses",
+            "rotation averaging": "rotations",
+            "track establishment": "tracks",
+            "global positioning": "positions",
+            "bundle adjustment": "refining",
+            "iterative bundle adjustment": "refining",
+            "retriangulation": "retriangulating",
+            "iterative retriangulation and refinement": "retriangulating",
+            "postprocessing": "finishing",
         }
         order = list(dict.fromkeys(stages.values()))
         running = re.compile(r"Running (.+?)(?: \.\.\.)?\s*=*\s*$")
@@ -476,7 +476,7 @@ class Pipeline:
 
         attempts = [gpu, False] if (g.cuda is not False and gpu) else [False]
         for use_gpu in attempts:
-            self.log(f"   [4/5] Räknar ut kamerans rörelse (GLOMAP{', GPU' if use_gpu else ''}) …")
+            self.log(f"   [4/5] Solving the camera (GLOMAP{', GPU' if use_gpu else ''}) …")
             self._progress(0.0)
             sparse = scene / "sparse"
             shutil.rmtree(sparse, ignore_errors=True)
@@ -496,8 +496,8 @@ class Pipeline:
             if code == 0 and self._has_model(sparse):
                 return True
             if use_gpu:
-                self.log("      GLOMAP med GPU misslyckades, försöker utan.")
-        self.log("      GLOMAP misslyckades, använder COLMAP:s mapper i stället (tar längre tid).")
+                self.log("      GLOMAP on the GPU failed, trying without.")
+        self.log("      GLOMAP failed, using COLMAP's incremental mapper instead (slower).")
         shutil.rmtree(scene / "sparse", ignore_errors=True)
         (scene / "sparse").mkdir()
         return False
@@ -537,10 +537,10 @@ class Pipeline:
         c = self.colmap
         needed = ("image_deleter", "image_undistorter", "delaunay_mesher", "mesh_texturer")
         if not all(c.has_command(cmd) for cmd in needed):
-            self.log("      Mesh kräver COLMAP 4, hoppar över.")
+            self.log("      The mesh needs COLMAP 4, skipping it.")
             return None
-        self._status(n, total, 4, scene.name, "Skapar mesh")
-        self.log("      Skapar texturerat mesh …")
+        self._status(n, total, 4, scene.name, "Building the mesh")
+        self.log("      Building a textured mesh …")
         out = scene / "mesh"
         work = out / "work"
         shutil.rmtree(out, ignore_errors=True)
@@ -571,13 +571,13 @@ class Pipeline:
         for i, step in enumerate(steps):
             self._progress(i / len(steps))
             if self._run([c.exe, step[0], *c.quiet(step[0]), *step[1:]], cwd=cwd, env=c.env) != 0:
-                self.log(f"      ⚠ Meshen kunde inte skapas ({step[0]} misslyckades), fortsätter utan.")
+                self.log(f"      ⚠ Could not build the mesh ({step[0]} failed), continuing without it.")
                 shutil.rmtree(out, ignore_errors=True)
                 return None
         shutil.rmtree(work, ignore_errors=True)
         ply = out / "mesh.ply"
         if not ply.is_file():
-            self.log("      ⚠ Meshen kunde inte skapas, fortsätter utan.")
+            self.log("      ⚠ Could not build the mesh, continuing without it.")
             return None
         self.log(f"      ✔ Mesh: {ply}")
         return ply
@@ -585,7 +585,7 @@ class Pipeline:
     def _export(self, video, name, scene: Path, images: Path, model_dir: Path, n, total) -> list[str]:
         self._status(n, total, 4, scene.name)
         self._progress(None)
-        self.log("   [5/5] Skapar scener …")
+        self.log("   [5/5] Building scenes …")
         fps, _ = probe_video(self.ffprobe, video) if os.path.isfile(video) else (24.0, 0)
         frame_files = sorted(images.glob("frame.*.jpg"))
         frame_nums = [int(p.name.split(".")[1]) for p in frame_files]
@@ -600,15 +600,15 @@ class Pipeline:
         if self.o.make_ground:
             ground = find_ground_plane(model)
             if ground:
-                self.log(f"      ✔ Markplan hittat ({ground.inliers} punkter)")
+                self.log(f"      ✔ Ground plane found ({ground.inliers} points)")
             else:
-                self.log("      Hittade inget tydligt markplan, scenen skapas utan.")
+                self.log("      No clear ground plane found, building the scene without one.")
         mesh_verts = None
         if mesh:
             try:
                 mesh_verts = ply.read_textured_ply(str(mesh))
             except Exception as e:
-                self.log(f"      ⚠ Meshen kunde inte läsas: {e}")
+                self.log(f"      ⚠ Could not read the mesh: {e}")
         texture = mesh.parent / "texture.png" if mesh else None
         texture = str(texture) if texture and texture.is_file() else None
 
@@ -622,10 +622,10 @@ class Pipeline:
                     rot, off = scene_transform(model.images, "Y", self.o.upright, ground)
                     obj = scene / f"{name}_mesh_maya.obj"
                     ply.write_obj(str(obj), *mesh_verts, texture, transform=rot, offset=off)
-                    self.log(f"      ✔ Mesh för Maya (File → Import): {obj}")
+                    self.log(f"      ✔ Mesh for Maya (File → Import): {obj}")
             except Exception as e:
-                errors.append(f"Maya-scenen: {e}")
-                self.log(f"      ✖ Maya-scenen misslyckades: {e}")
+                errors.append(f"Maya scene: {e}")
+                self.log(f"      ✖ The Maya scene failed: {e}")
 
         if self.o.make_blender:
             self._check()
@@ -651,11 +651,11 @@ class Pipeline:
                 self.log(f"      ✔ Blender: {path}  ({time.time() - t0:.0f} s)")
                 out.append(str(path))
             else:
-                errors.append("Blender-scenen")
-                self.log("      ✖ Blender-scenen misslyckades (se colmap_tracker.log i scenmappen).")
+                errors.append("Blender scene")
+                self.log("      ✖ The Blender scene failed (see tracker.log in the scene folder).")
 
         if errors and not out:
-            raise StepFailed("Inga scener kunde skapas: " + ", ".join(errors))
+            raise StepFailed("No scenes could be built: " + ", ".join(errors))
         self._progress(1.0)
-        self.log(f"   ✔ Klar: {scene}")
+        self.log(f"   ✔ Done: {scene}")
         return out

@@ -1,80 +1,83 @@
-# COLMAP Tracker
+# Ultimate Tracker Overlord
 
-En Windows-app som gör en film till en 3D-trackad kamera, utan att du behöver köra några skript.
+A Windows app that turns a video into a 3D-tracked camera, without running any scripts.
 
-**Film → bildsekvens → COLMAP-tracking → färdig Blender-scen och/eller Maya-scen**
+**Video → image sequence → COLMAP tracking → ready-made Maya and/or Blender scene**
 
-Arbetsflödet bygger på polyfjords
+The workflow is based on polyfjord's
 [batch_reconstruct.bat](https://gist.github.com/polyfjord/4ed7e8988bdb9674145f1c270440200d).
-Blender-scenen skapas med tillägget
-[Photogrammetry Importer](https://github.com/SBCV/Blender-Addon-Photogrammetry-Importer).
+The Blender scene is built with the
+[Photogrammetry Importer](https://github.com/SBCV/Blender-Addon-Photogrammetry-Importer) add-on.
 
-## Ladda ner
+## Download
 
-* **Färdig version:** under *Releases* till höger (`ColmapTracker-win64.zip`).
-* **Senaste bygget:** fliken *Actions* → senaste körningen → *Artifacts* → `ColmapTracker-win64`.
+* **Release:** under *Releases* on the right (`UltimateTrackerOverlord-win64.zip`).
+* **Latest build:** the *Actions* tab → latest run → *Artifacts* → `UltimateTrackerOverlord-win64`.
 
-Packa upp zip-filen var som helst och starta `ColmapTracker.exe`. Inget behöver installeras.
-COLMAP (med GLOMAP inbyggt) och FFmpeg följer med. Blender används om det finns installerat (version 3.2 eller senare).
-Maya behövs inte för att skapa Maya-scenen.
+Unzip anywhere and start `UltimateTrackerOverlord.exe`. Nothing needs to be installed.
+COLMAP (with GLOMAP built in) and FFmpeg are included. Blender is used if it is installed (3.2 or later).
+Maya is not needed to write the Maya scene.
 
-## Använda
+## Use
 
-1. **Dra och släpp** filmer (eller en hel mapp) i fönstret, eller klicka **+ Lägg till**.
-2. Fliken **Förhandsvisning & trim**: dra de orange kanterna i tidslinjen (eller tryck **I** / **O**)
-   så trackas bara den delen. Bildrutorna behåller sina nummer från filmen, så scenen ligger i fas med originalet.
-3. Fliken **Scener**: var resultatet sparas, Blender och/eller Maya, markplan och referens-mesh.
-4. **Starta.** Förloppet, en klocka och vad verktyget gör just nu visas längst ner. Hela loggen finns under fliken **Logg**.
+1. **Drop** videos (or a whole folder) into the window, or click **+ Add**.
+2. **Preview & trim**: drag the orange edges in the timeline (or press **I** / **O**)
+   to track only that part. The frames keep their numbers from the video, so the scene lines up with the original.
+3. **Scenes**: where to save, Maya and/or Blender, ground plane and reference mesh.
+4. **Start.** Progress, a clock and what the tool is doing right now are shown at the bottom. The full log is on the **Log** tab.
 
-Varje film får en egen mapp:
+Each video gets its own folder:
 
-| Fil / mapp | Innehåll |
+| File / folder | Contents |
 |---|---|
-| `images\frame.000001.jpg …` | bildrutorna |
-| `sparse\0\` | COLMAP-modellen (bin + txt) |
-| `<film>.blend` | animerad kamera, filmen som bakgrund i kameran, punktmoln, markplan som shadow catcher |
-| `<film>.ma` | animerad kamera, image plane med bildsekvensen, punktmoln, markplan |
-| `<film>_mesh_maya.obj` | referens-mesh för Maya (om valt), importeras med File → Import |
-| `mesh\` | referens-meshens textur m.m. (om valt) |
-| `colmap_tracker.log` | hela loggen |
+| `images\frame.000001.jpg …` | the frames |
+| `sparse\0\` | the COLMAP model (bin + txt) |
+| `<video>.ma` | animated camera, image plane with the frame sequence, point cloud, ground plane |
+| `<video>.blend` | animated camera, the video as camera background, point cloud, ground plane as shadow catcher |
+| `<video>_mesh_maya.obj` | reference mesh for Maya (if chosen), File → Import |
+| `mesh\` | the reference mesh's texture etc. (if chosen) |
+| `tracker.log` | the full log |
 
-### Scener
+In the scenes everything is called `Ultimate_…` (Maya) or `Ultimate …` (Blender), grouped under
+`Ultimate_Scene` / `Ultimate Scene`. The scale is arbitrary: scale that group until something you know has the right size.
 
-| Inställning | Betydelse |
+### Scenes
+
+| Setting | Meaning |
 |---|---|
-| Markplan som shadow catcher | Hittar golvet i punktmolnet (den största ungefär vågräta ytan under kameran), rätar upp scenen efter det och lägger det på höjd 0 med mitten i origo. I Blender blir det en shadow catcher (Cycles, med transparent bakgrund), i Maya ett plan som kan få t.ex. aiShadowMatte. |
-| Grovt referens-mesh med textur | Ett enkelt skal av miljön byggt av punktmolnet och texturerat från bildrutorna. Bra att orientera sig mot, men grovt. Tar en stund extra. |
+| Ground plane as shadow catcher | Finds the ground in the point cloud (the largest roughly level surface below the camera), levels the scene with it and puts it at height 0, centred on the origin. In Maya it is a plane ready for e.g. aiShadowMatte; in Blender a shadow catcher (Cycles, transparent background). |
+| Rough textured reference mesh | A simple shell of the location built from the point cloud and textured from the frames. Good for finding your way around, but rough. Takes a little longer. |
 
-### Avancerat
+### Advanced
 
-| Inställning | Betydelse |
+| Setting | Meaning |
 |---|---|
-| Använd grafikkortet | Mycket snabbare med Nvidia-kort. Om GPU:n inte fungerar används processorn automatiskt. |
-| Räta upp scenen automatiskt | Vänder scenen så att uppåt blir uppåt (Z i Blender, Y i Maya), efter markplanet om ett hittas, annars efter kamerans rörelse. |
-| Rekonstruktion | **GLOMAP** (standard, inbyggt i COLMAP 4) räknar ut hela kamerabanan på en gång och är ofta 10–100 gånger snabbare än **COLMAP**:s klassiska mapper, som lägger till en bildruta i taget. Om GLOMAP misslyckas används den klassiska automatiskt. |
-| Max bildstorlek | Lägre = snabbare men mindre exakt. 4096 är samma som i polyfjords skript. |
-| Använd var N:e bildruta | Trackar färre bildrutor. Kameran interpoleras mellan dem. |
-| Matchningsöverlapp | Hur många närliggande bildrutor varje bildruta matchas mot (15 som i originalskriptet). |
-| Gör om trackingen | Annars återanvänds en färdig tracking och bara scenerna skapas på nytt. |
+| Use the graphics card | Much faster with an Nvidia card. Falls back to the CPU automatically. |
+| Level the scene automatically | Turns the scene so up is up (Y in Maya, Z in Blender): by the ground plane if one is found, otherwise by the camera's movement. |
+| Reconstruction | **GLOMAP** (default, built into COLMAP 4) solves the whole camera path at once and is often 10–100 times faster than **COLMAP**'s classic mapper, which adds one frame at a time. If GLOMAP fails, the classic mapper takes over. |
+| Max image size | Lower = faster but less accurate. 4096 is the same as in polyfjord's script. |
+| Use every Nth frame | Tracks fewer frames. The camera is interpolated in between. |
+| Matching overlap | How many nearby frames each frame is matched with (15 as in the original script). |
+| Track again | Otherwise finished tracking is reused and only the scenes are rebuilt. |
 
-## Bygga själv
+## Building
 
-Bygget sker automatiskt på GitHub (`.github/workflows/build.yml`) vid varje push till `main`.
-Det testar också den färdiga appen på en kort testfilm. En tagg som `v1.0.0` skapar en release.
+The app is built on GitHub (`.github/workflows/build.yml`) on every push to `main`,
+which also tests the finished app on a short clip. Publishing a release with a tag like `v1.2.1` attaches the zip.
 
-Lokalt på Windows (kräver Python 3.12, 7-Zip, git och GitHub CLI):
+Locally on Windows (needs Python 3.12, 7-Zip, git and the GitHub CLI):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\fetch_deps.ps1
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-Under utveckling kan appen köras direkt med `python run_app.py`, eller från kommandoraden:
+During development, run `python run_app.py`, or from the command line:
 
 ```
-python -m colmap_tracker.cli film.mp4 -o utmapp [--start 120 --end 300] [--cpu] [--no-blender] [--no-maya] [--no-ground] [--mesh]
+python -m colmap_tracker.cli video.mp4 -o outdir [--start 120 --end 300] [--cpu] [--no-blender] [--no-maya] [--no-ground] [--mesh]
 ```
 
-## Licenser
+## Licences
 
-Se [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
