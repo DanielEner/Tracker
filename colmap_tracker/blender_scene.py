@@ -14,7 +14,7 @@ import traceback
 
 import bpy  # first: the bpy module build only finds addon_utils after this
 import addon_utils
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 ADDON = "photogrammetry_importer"
 
@@ -72,6 +72,85 @@ def shift_animation(objects, offset):
                 fc.update()
 
 
+def read_points(model_dir):
+    coords, colors = [], []
+    path = os.path.join(model_dir, "points3D.txt")
+    if not os.path.isfile(path):
+        return coords, colors
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            p = line.split()
+            if len(p) < 7 or p[0].startswith("#"):
+                continue
+            coords.append((float(p[1]), float(p[2]), float(p[3])))
+            colors.append((int(p[4]) / 255.0, int(p[5]) / 255.0, int(p[6]) / 255.0))
+    return coords, colors
+
+
+def srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def point_material():
+    mat = bpy.data.materials.new("COLMAP Points")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    attr = nt.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "point_color"
+    emit = nt.nodes.new("ShaderNodeEmission")
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(attr.outputs["Color"], emit.inputs["Color"])
+    nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
+    attr.location, emit.location, out.location = (-400, 0), (-150, 0), (100, 0)
+    return mat
+
+
+def points_node_group(radius, material):
+    ng = bpy.data.node_groups.new("COLMAP Points", "GeometryNodeTree")
+    if hasattr(ng, "interface"):  # Blender 4.0+
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    else:
+        ng.inputs.new("NodeSocketGeometry", "Geometry")
+        ng.outputs.new("NodeSocketGeometry", "Geometry")
+    gin = ng.nodes.new("NodeGroupInput")
+    gout = ng.nodes.new("NodeGroupOutput")
+    to_points = ng.nodes.new("GeometryNodeMeshToPoints")
+    to_points.inputs["Radius"].default_value = radius
+    set_mat = ng.nodes.new("GeometryNodeSetMaterial")
+    set_mat.inputs["Material"].default_value = material
+    ng.links.new(gin.outputs[0], to_points.inputs["Mesh"])
+    ng.links.new(to_points.outputs["Points"], set_mat.inputs["Geometry"])
+    ng.links.new(set_mat.outputs["Geometry"], gout.inputs[0])
+    gin.location, to_points.location, set_mat.location, gout.location = (-500, 0), (-250, 0), (0, 0), (250, 0)
+    return ng
+
+
+def add_point_cloud(model_dir, collection, camera):
+    coords, colors = read_points(model_dir)
+    if not coords:
+        return None
+    mesh = bpy.data.meshes.new("COLMAP Points")
+    mesh.from_pydata(coords, [], [])
+    attr = mesh.attributes.new(name="point_color", type="FLOAT_COLOR", domain="POINT")
+    flat = []
+    for r, g, b in colors:
+        flat += [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1.0]
+    attr.data.foreach_set("color", flat)
+    mesh.update()
+    obj = bpy.data.objects.new("COLMAP Points", mesh)
+    collection.objects.link(obj)
+    # Point size from the typical distance between the camera and the points.
+    cam_pos = camera.matrix_world.translation
+    dists = sorted((Vector(c) - cam_pos).length for c in coords)
+    radius = max(dists[len(dists) // 2] * 0.002, 1e-6)
+    mod = obj.modifiers.new("Points", "NODES")
+    mod.node_group = points_node_group(radius, point_material())
+    return obj
+
+
 def main():
     a = parse_args()
 
@@ -92,11 +171,8 @@ def main():
         consider_missing_cameras_during_animation=True,
         add_animated_camera_background_images=True,
         adjust_render_settings=True,
-        # Points as a real object that is saved with the file.
-        import_points=True,
-        draw_points_with_gpu=False,
-        add_points_to_point_cloud_handle=False,
-        add_points_as_mesh_oject=True,
+        # The point cloud is made below: the add-on's version breaks in Blender 5.3.
+        import_points=False,
     )
     if "FINISHED" not in result:
         raise RuntimeError(f"Importen misslyckades: {result}")
@@ -107,6 +183,8 @@ def main():
         raise RuntimeError("Ingen animerad kamera skapades.")
     anim_cam.name = "COLMAP Camera"
     scene.camera = anim_cam
+    scene.frame_set(1)
+    add_point_cloud(os.path.abspath(a.model), anim_cam.users_collection[0], anim_cam)
 
     # Group everything under one empty, turned upright.
     root = bpy.data.objects.new("COLMAP Scene", None)
