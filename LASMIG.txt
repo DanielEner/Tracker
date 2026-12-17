@@ -1,0 +1,25 @@
+COLMAP TRACKER
+==============
+
+Gör en film till en 3D-trackad kamera i Blender och/eller Maya.
+
+1. Starta ColmapTracker.exe (hela mappen måste följa med, flytta inte ut exe-filen).
+2. Klicka "Lägg till filmer ..." och välj en eller flera filmer.
+3. Välj var resultatet ska sparas.
+4. Bocka i Blender-scen och/eller Maya-scen.
+   Blender hittas automatiskt om det är installerat, annars väljer du blender.exe.
+5. Tryck Starta.
+
+För varje film skapas en mapp med:
+  images\                  alla bildrutor (frame.000001.jpg ...)
+  sparse\                  COLMAP-resultatet
+  <namn>.blend             Blender-scen: animerad kamera, filmen som bakgrund, punktmoln
+  <namn>.ma                Maya-scen: animerad kamera, image plane, punktmoln
+  colmap_tracker.log       hela loggen, bra vid felsökning
+
+Tips
+- Filmer med rörelse i sidled och mycket struktur trackas bäst.
+- Grafikkort från Nvidia gör det mycket snabbare. Utan sådant används processorn.
+- Långa filmer: "Använd var 2:a bildruta" halverar tiden. Kameran interpoleras emellan.
+- Om en film redan är trackad skapas bara scenerna på nytt (snabbt), så du kan
+  t.ex. lägga till en Maya-scen i efterhand.

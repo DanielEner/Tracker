@@ -1,0 +1,76 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download COLMAP, FFmpeg and the Blender add-on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging\fetch_deps.ps1
+
+      - name: Build the app
+        run: packaging\build.ps1
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ColmapTracker-win64
+          path: dist/ColmapTracker-win64.zip
+          compression-level: 0
+
+      # ---------- test the finished app on a short clip (no GPU here: CPU path)
+      - name: Install Blender for the test
+        continue-on-error: true
+        run: choco install blender -y --no-progress
+
+      - name: Test the app end to end
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "Scener åäö"
+          $log = Join-Path $env:RUNNER_TEMP "test.log"
+          $exe = "dist\ColmapTracker\ColmapTracker.exe"
+          $argList = @("--cli", "`"$PWD\dev\test_clip.mp4`"", "-o", "`"$out`"", "--log", "`"$log`"")
+          $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru
+          Get-Content $log -Encoding utf8
+          Write-Host "Exit code: $($p.ExitCode)"
+          Get-ChildItem -Recurse $out -Include *.blend, *.ma | ForEach-Object { Write-Host "  $($_.FullName)  $($_.Length) bytes" }
+          $scene = Join-Path $out "test_clip"
+          if (-not (Test-Path (Join-Path $scene "test_clip.ma"))) { throw "No Maya scene" }
+          if (-not (Test-Path (Join-Path $scene "test_clip.blend"))) { throw "No Blender scene" }
+          if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
+
+      - name: Upload the test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-result
+          path: |
+            ${{ runner.temp }}/test.log
+            ${{ runner.temp }}/Scener åäö/test_clip/*.ma
+            ${{ runner.temp }}/Scener åäö/test_clip/*.blend
+            ${{ runner.temp }}/Scener åäö/test_clip/colmap_tracker.log
+
+      - name: Publish a release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME dist\ColmapTracker-win64.zip --title "COLMAP Tracker $env:GITHUB_REF_NAME" --notes "Packa upp zip-filen och starta ColmapTracker.exe."
