@@ -107,6 +107,26 @@ class Colmap:
                 self._help[command] = ""
         return self._help[command]
 
+    def has_command(self, command: str) -> bool:
+        if "__commands__" not in self._help:
+            try:
+                r = subprocess.run([self.exe, "help"], capture_output=True, env=self.env,
+                                   creationflags=NO_WINDOW, timeout=60)
+                self._help["__commands__"] = (r.stdout + r.stderr).decode("utf-8", "replace")
+            except (OSError, subprocess.TimeoutExpired):
+                self._help["__commands__"] = ""
+        return re.search(rf"\b{re.escape(command)}\b", self._help["__commands__"]) is not None
+
+    def quiet(self, command: str) -> list[str]:
+        """Plain log lines on stderr (COLMAP 4 adds colours and log files by default)."""
+        text = self.help_text(command)
+        out = []
+        if "--log_color" in text:
+            out += ["--log_color", "0"]
+        if "--log_target" in text:
+            out += ["--log_target", "stderr"]
+        return out
+
     def option(self, command: str, *names: str) -> str:
         """First option name the build knows (names changed between versions)."""
         text = self.help_text(command)

@@ -52,7 +52,7 @@ def main():
 
     bpy.ops.mesh.primitive_plane_add(size=30)
     bpy.context.object.data.materials.append(
-        textured_material("floor", 4.0, (0.1, 0.1, 0.12, 1), (0.9, 0.85, 0.7, 1))
+        textured_material("floor", 9.0, (0.02, 0.02, 0.03, 1), (0.95, 0.9, 0.75, 1))
     )
     boxes = [(-3, 4, 1.0), (0, 6, 1.5), (3, 3, 0.7), (-1, 1.5, 0.5), (2, 8, 2.0), (-4, 8, 1.2)]
     for i, (x, y, s) in enumerate(boxes):

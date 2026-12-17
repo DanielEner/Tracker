@@ -200,7 +200,87 @@ def _dot(a: Vec3, b: Vec3) -> float:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-def upright_basis(images: list[Image], up_axis: str) -> Mat3:
+@dataclass
+class GroundPlane:
+    center: Vec3  # COLMAP world coordinates
+    normal: Vec3  # unit, pointing up (towards the cameras)
+    size: float  # side length that covers the ground points and the camera path
+    inliers: int
+
+
+def camera_up(images: list[Image]) -> Vec3:
+    """Rough up direction: the average of the cameras' "up" vectors."""
+    up = (0.0, 0.0, 0.0)
+    for im in images:
+        up = tuple(u + c for u, c in zip(up, matvec(transpose(im.world_to_cam()), (0.0, -1.0, 0.0))))
+    up = _norm(up)
+    return up if up != (0.0, 0.0, 0.0) else (0.0, -1.0, 0.0)
+
+
+def find_ground_plane(model: Model, max_tilt_deg: float = 40.0, seed: int = 1) -> GroundPlane | None:
+    """The ground: the largest roughly horizontal plane of points below the cameras.
+
+    RANSAC on a sample of the sparse points, then least-squares refits."""
+    import random
+
+    pts = [p for p, _ in model.points]
+    images = model.images
+    if len(pts) < 50 or not images:
+        return None
+    rng = random.Random(seed)
+    centers = [im.center() for im in images]
+    cam_mid = tuple(sum(c[i] for c in centers) / len(centers) for i in range(3))
+    up0 = camera_up(images)
+    dists = sorted(math.dist(p, cam_mid) for p in pts)
+    scale = dists[len(dists) // 2] or 1.0
+    thresh = 0.006 * scale
+    cos_tilt = math.cos(math.radians(max_tilt_deg))
+    sample = pts if len(pts) <= 3000 else rng.sample(pts, 3000)
+
+    best = None
+    for _ in range(1500):
+        a, b, c = rng.sample(sample, 3)
+        n = _norm(_cross(tuple(b[i] - a[i] for i in range(3)), tuple(c[i] - a[i] for i in range(3))))
+        if n == (0.0, 0.0, 0.0):
+            continue
+        if _dot(n, up0) < 0:
+            n = tuple(-v for v in n)
+        if _dot(n, up0) < cos_tilt:
+            continue
+        d = -_dot(n, a)
+        if _dot(n, cam_mid) + d <= 0:  # the cameras must be above the plane
+            continue
+        nx, ny, nz = n
+        count = below = 0
+        for x, y, z in sample:
+            dist = nx * x + ny * y + nz * z + d
+            if abs(dist) < thresh:
+                count += 1
+            elif dist < -3 * thresh:
+                below += 1
+        # The ground is the lowest surface: points under it are noise at most.
+        score = count - 3 * below
+        if best is None or score > best[0]:
+            best = (score, n, d, count)
+    if best is None or best[0] <= 0 or best[3] < max(20, 0.05 * len(sample)):
+        return None
+
+    _, n, d, _ = best
+    inl = [p for p in pts if abs(_dot(n, p) + d) < thresh]
+    for _ in range(3):  # refit: plane through the centroid, normal = least-variance direction
+        cen = tuple(sum(p[i] for p in inl) / len(inl) for i in range(3))
+        cov = [[sum((p[i] - cen[i]) * (p[j] - cen[j]) for p in inl) for j in range(3)] for i in range(3)]
+        _, vecs = _sym_eig3(cov)
+        n2 = _norm(vecs[0])
+        n = n2 if _dot(n2, up0) >= 0 else tuple(-v for v in n2)
+        d = -_dot(n, cen)
+        inl = [p for p in pts if abs(_dot(n, p) + d) < thresh] or inl
+    cen = tuple(sum(p[i] for p in inl) / len(inl) for i in range(3))
+    span = max([math.dist(p, cen) for p in inl] + [math.dist(c, cen) for c in centers])
+    return GroundPlane(center=cen, normal=n, size=2.5 * span, inliers=len(inl))
+
+
+def upright_basis(images: list[Image], up_axis: str, ground_up: Vec3 | None = None) -> Mat3:
     """Rotation that makes the reconstruction stand upright.
 
     COLMAP picks an arbitrary world frame. Most hand-held or tripod shots
@@ -229,7 +309,9 @@ def upright_basis(images: list[Image], up_axis: str) -> Mat3:
     # or down. When the camera pans enough, the right vectors span the
     # horizontal plane and its normal is the true up, free of camera tilt.
     vals, vecs = _sym_eig3(scatter)
-    if vals[2] > 0 and vals[1] / vals[2] > 0.005:
+    if ground_up is not None:  # a detected ground plane is the best reference
+        up = _norm(ground_up)
+    elif vals[2] > 0 and vals[1] / vals[2] > 0.005:
         normal = _norm(vecs[0])
         up = normal if _dot(normal, up) >= 0 else tuple(-c for c in normal)
     fwd = _norm(tuple(f - _dot(fwd, up) * u for f, u in zip(fwd, up)))
@@ -240,6 +322,41 @@ def upright_basis(images: list[Image], up_axis: str) -> Mat3:
     if up_axis.upper() == "Y":
         return (right, up, tuple(-c for c in fwd))
     return (right, fwd, up)
+
+
+def scene_transform(images: list[Image], up_axis: str, upright: bool = True,
+                    ground: GroundPlane | None = None) -> tuple[Mat3, Vec3]:
+    """Rotation R and offset t for the whole scene: p_scene = R p + t.
+
+    With a ground plane the scene is turned so the ground is level and moved
+    so the ground lies at height 0 with its centre at the origin."""
+    if upright:
+        rot = upright_basis(images, up_axis, ground.normal if ground else None)
+    elif up_axis.upper() == "Y":  # COLMAP's frame has Y down and Z forward: flip it to Y up
+        rot = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
+    else:
+        rot = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    if ground is None:
+        return rot, (0.0, 0.0, 0.0)
+    c = matvec(rot, ground.center)
+    return rot, tuple(-v for v in c)
+
+
+def ground_corners(ground: GroundPlane, along: Vec3 | None = None) -> list[Vec3]:
+    """Four corners of the ground square, in COLMAP coordinates, counter-clockwise seen from above.
+
+    along: a direction for the square's edges (e.g. the scene's X axis), so it lines up with the grid."""
+    n = ground.normal
+    u = (0.0, 0.0, 0.0)
+    if along is not None:
+        u = _norm(tuple(a - _dot(along, n) * c for a, c in zip(along, n)))
+    if u == (0.0, 0.0, 0.0):
+        helper = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 0.0, 1.0)
+        u = _norm(_cross(helper, n))
+    v = _cross(n, u)
+    h = ground.size / 2
+    return [tuple(ground.center[i] + h * (su * u[i] + sv * v[i]) for i in range(3))
+            for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
 def _sym_eig3(a) -> tuple[list[float], list[Vec3]]:

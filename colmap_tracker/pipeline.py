@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from . import tools
-from .colmap_model import count_images, read_model, upright_basis
+from . import ply, tools
+from .colmap_model import count_images, find_ground_plane, ground_corners, read_images, read_model, scene_transform
 from .maya_export import write_maya_scene
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".mxf", ".webm", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"}
@@ -39,6 +39,9 @@ class Options:
     upright: bool = True
     redo: bool = False
     mapper: str = "glomap"  # "glomap" (global, fast) or "colmap" (incremental)
+    make_ground: bool = True  # ground plane as a shadow catcher
+    make_mesh: bool = False  # rough textured mesh from the sparse points (COLMAP 4)
+    mesh_images: int = 80  # frames used to texture the mesh
 
 
 @dataclass
@@ -202,14 +205,19 @@ class Pipeline:
             kind = {True: " (med CUDA)", False: " (utan CUDA)", None: ""}[self.colmap.cuda]
             self.log(f"   COLMAP{kind}: {self.colmap.exe}")
             self.log(f"   FFmpeg: {self.ffmpeg}")
-            self.glomap = None
+            self.glomap = None  # (tool, command, gpu option names) for global reconstruction
             if self.o.mapper == "glomap":
-                self.glomap = tools.find_glomap(self.log)
-                if self.glomap:
-                    kind = {True: " (med CUDA)", False: " (utan CUDA)", None: ""}[self.glomap.cuda]
-                    self.log(f"   GLOMAP{kind}: {self.glomap.exe}")
+                if self.colmap.has_command("global_mapper"):  # COLMAP 4: GLOMAP is built in
+                    self.glomap = (self.colmap, "global_mapper",
+                                   ["GlobalMapper.gp_use_gpu", "GlobalMapper.ba_ceres_use_gpu"])
+                    self.log("   Global rekonstruktion: COLMAP global_mapper (GLOMAP)")
                 else:
-                    self.log("   GLOMAP saknas, använder COLMAP:s mapper i stället.")
+                    g = tools.find_glomap(self.log)
+                    if g:
+                        self.glomap = (g, "mapper", ["GlobalPositioning.use_gpu", "BundleAdjustment.use_gpu"])
+                        self.log(f"   GLOMAP: {g.exe}")
+                    else:
+                        self.log("   GLOMAP saknas, använder COLMAP:s mapper i stället.")
             if self.o.make_blender:
                 self._prepare_blender()
             os.makedirs(self.o.output_dir, exist_ok=True)
@@ -375,7 +383,7 @@ class Pipeline:
         gpu = self.o.use_gpu
         for attempt in (1, 2):
             self.log(f"   [2/5] Hittar punkter i bilderna ({'GPU' if gpu else 'CPU'}) …")
-            cmd = [c.exe, "feature_extractor",
+            cmd = [c.exe, "feature_extractor", *c.quiet("feature_extractor"),
                    "--database_path", "database.db",
                    "--image_path", "images",
                    "--image_list_path", "image_list.txt",
@@ -399,7 +407,7 @@ class Pipeline:
         self._status(n, total, 2, scene.name)
         self._progress(0.0)
         self.log("   [3/5] Matchar punkter mellan bildrutorna …")
-        cmd = [c.exe, "sequential_matcher",
+        cmd = [c.exe, "sequential_matcher", *c.quiet("sequential_matcher"),
                "--database_path", "database.db",
                "--SequentialMatching.overlap", str(self.o.overlap),
                f"--{c.option('sequential_matcher', 'SiftMatching.use_gpu', 'FeatureMatching.use_gpu')}",
@@ -423,7 +431,7 @@ class Pipeline:
                     self._progress(min(1.0, k / max(1, nimg)))
                     self._status(n, total, 3, scene.name, f"{STEPS[3]} – {k} av {nimg} bildrutor klara")
 
-            cmd = [c.exe, "mapper",
+            cmd = [c.exe, "mapper", *c.quiet("mapper"),
                    "--database_path", "database.db",
                    "--image_path", "images",
                    "--output_path", "sparse"]
@@ -442,7 +450,7 @@ class Pipeline:
 
     def _glomap(self, scene: Path, gpu: bool, n: int, total: int, show) -> bool:
         """Global reconstruction with GLOMAP. False: use COLMAP's mapper instead."""
-        g = self.glomap
+        g, command, gpu_flags = self.glomap
         stages = {
             "preprocessing": "förbereder",
             "view graph calibration": "kalibrerar",
@@ -451,33 +459,37 @@ class Pipeline:
             "track establishment": "punktspår",
             "global positioning": "positioner",
             "bundle adjustment": "finjusterar",
+            "iterative bundle adjustment": "finjusterar",
             "retriangulation": "triangulerar om",
+            "iterative retriangulation and refinement": "triangulerar om",
             "postprocessing": "avslutar",
         }
-        order = list(stages)
-        running = re.compile(r"Running (.+?) \.\.\.")
+        order = list(dict.fromkeys(stages.values()))
+        running = re.compile(r"Running (.+?)(?: \.\.\.)?\s*=*\s*$")
 
         def on_line(line):
             m = running.search(line)
             if m and m.group(1) in stages:
-                i = order.index(m.group(1))
+                i = order.index(stages[m.group(1)])
                 self._progress(i / len(order))
                 self._status(n, total, 3, scene.name, f"{STEPS[3]} (GLOMAP: {stages[m.group(1)]})")
 
-        attempts = [gpu, False] if (g.cuda and gpu) else [False]
+        attempts = [gpu, False] if (g.cuda is not False and gpu) else [False]
         for use_gpu in attempts:
             self.log(f"   [4/5] Räknar ut kamerans rörelse (GLOMAP{', GPU' if use_gpu else ''}) …")
             self._progress(0.0)
             sparse = scene / "sparse"
             shutil.rmtree(sparse, ignore_errors=True)
             sparse.mkdir()
-            cmd = [g.exe, "mapper",
+            cmd = [g.exe, command, *g.quiet(command),
                    "--database_path", "database.db",
                    "--image_path", "images",
                    "--output_path", "sparse"]
-            if g.cuda:
+            if g.cuda is not False:
                 flag = "1" if use_gpu else "0"
-                cmd += ["--GlobalPositioning.use_gpu", flag, "--BundleAdjustment.use_gpu", flag]
+                for name in gpu_flags:
+                    if f"--{name}" in g.help_text(command):
+                        cmd += [f"--{name}", flag]
             code = self._run(cmd, cwd=str(scene), env=g.env, on_line=on_line, show=show)
             if code == 0 and self._best_model(sparse) is None:
                 self._convert_models(scene)
@@ -500,7 +512,7 @@ class Pipeline:
         c = self.colmap
         for sub in sorted((scene / "sparse").iterdir()):
             if sub.is_dir() and sub.name.isdigit() and not (sub / "images.txt").is_file():
-                self._run([c.exe, "model_converter", "--input_path", str(Path("sparse") / sub.name),
+                self._run([c.exe, "model_converter", *c.quiet("model_converter"), "--input_path", str(Path("sparse") / sub.name),
                            "--output_path", str(Path("sparse") / sub.name), "--output_type", "TXT"],
                           cwd=str(scene), env=c.env)
 
@@ -518,6 +530,58 @@ class Pipeline:
 
     # ------------------------------------------------------------ scenes
 
+    def _make_mesh(self, scene: Path, model_dir: Path, n: int, total: int) -> Path | None:
+        """Rough textured mesh: Delaunay mesh of the sparse points, textured from the frames.
+
+        Returns the textured PLY (texture.png next to it), or None. Never fatal."""
+        c = self.colmap
+        needed = ("image_deleter", "image_undistorter", "delaunay_mesher", "mesh_texturer")
+        if not all(c.has_command(cmd) for cmd in needed):
+            self.log("      Mesh kräver COLMAP 4, hoppar över.")
+            return None
+        self._status(n, total, 4, scene.name, "Skapar mesh")
+        self.log("      Skapar texturerat mesh …")
+        out = scene / "mesh"
+        work = out / "work"
+        shutil.rmtree(out, ignore_errors=True)
+        work.mkdir(parents=True)
+        rel_model = os.path.relpath(model_dir, scene)
+        names = [im.name for im in read_images(str(model_dir / "images.txt"))]
+        k = max(1, self.o.mesh_images)
+        keep = {names[round(i * (len(names) - 1) / max(1, k - 1))] for i in range(min(k, len(names)))}
+        drop = [nm for nm in names if nm not in keep]
+        cwd = str(scene)
+        steps = []
+        if drop:
+            (work / "delete.txt").write_text("\n".join(drop) + "\n", encoding="utf-8")
+            (work / "model").mkdir()
+            steps.append(["image_deleter", "--input_path", rel_model, "--output_path", "mesh/work/model",
+                          "--image_names_path", "mesh/work/delete.txt"])
+            tex_model = "mesh/work/model"
+        else:
+            tex_model = rel_model
+        steps += [
+            ["image_undistorter", "--image_path", "images", "--input_path", tex_model,
+             "--output_path", "mesh/work/dense", "--max_image_size", "2000"],
+            ["delaunay_mesher", "--input_path", rel_model, "--input_type", "sparse",
+             "--output_path", "mesh/work/mesh.ply"],
+            ["mesh_texturer", "--workspace_path", "mesh/work/dense", "--input_path", "mesh/work/mesh.ply",
+             "--output_path", "mesh"],
+        ]
+        for i, step in enumerate(steps):
+            self._progress(i / len(steps))
+            if self._run([c.exe, step[0], *c.quiet(step[0]), *step[1:]], cwd=cwd, env=c.env) != 0:
+                self.log(f"      ⚠ Meshen kunde inte skapas ({step[0]} misslyckades), fortsätter utan.")
+                shutil.rmtree(out, ignore_errors=True)
+                return None
+        shutil.rmtree(work, ignore_errors=True)
+        ply = out / "mesh.ply"
+        if not ply.is_file():
+            self.log("      ⚠ Meshen kunde inte skapas, fortsätter utan.")
+            return None
+        self.log(f"      ✔ Mesh: {ply}")
+        return ply
+
     def _export(self, video, name, scene: Path, images: Path, model_dir: Path, n, total) -> list[str]:
         self._status(n, total, 4, scene.name)
         self._progress(None)
@@ -529,24 +593,44 @@ class Pipeline:
         model = read_model(str(model_dir))
         out: list[str] = []
         errors: list[str] = []
+        mesh = self._make_mesh(scene, model_dir, n, total) if self.o.make_mesh else None
+        self._status(n, total, 4, scene.name)
+        self._progress(None)
+        ground = None
+        if self.o.make_ground:
+            ground = find_ground_plane(model)
+            if ground:
+                self.log(f"      ✔ Markplan hittat ({ground.inliers} punkter)")
+            else:
+                self.log("      Hittade inget tydligt markplan, scenen skapas utan.")
+        mesh_verts = None
+        if mesh:
+            try:
+                mesh_verts = ply.read_textured_ply(str(mesh))
+            except Exception as e:
+                self.log(f"      ⚠ Meshen kunde inte läsas: {e}")
+        texture = mesh.parent / "texture.png" if mesh else None
+        texture = str(texture) if texture and texture.is_file() else None
 
         if self.o.make_maya:
             try:
                 path = write_maya_scene(model, str(scene / f"{name}.ma"), str(images), frame_files[0].name,
-                                        fps, first, last, upright=self.o.upright, log=self.log)
+                                        fps, first, last, upright=self.o.upright, log=self.log, ground=ground)
                 self.log(f"      ✔ Maya: {path}")
                 out.append(path)
+                if mesh_verts:
+                    rot, off = scene_transform(model.images, "Y", self.o.upright, ground)
+                    obj = scene / f"{name}_mesh_maya.obj"
+                    ply.write_obj(str(obj), *mesh_verts, texture, transform=rot, offset=off)
+                    self.log(f"      ✔ Mesh för Maya (File → Import): {obj}")
             except Exception as e:
                 errors.append(f"Maya-scenen: {e}")
                 self.log(f"      ✖ Maya-scenen misslyckades: {e}")
 
         if self.o.make_blender:
             self._check()
-            if self.o.upright:
-                m = upright_basis(model.images, "Z")
-                matrix = ",".join(f"{v:.9g}" for row in m for v in row)
-            else:
-                matrix = ""
+            rot, off = scene_transform(model.images, "Z", self.o.upright, ground)
+            matrix = ",".join(f"{v:.9g}" for v in [*rot[0], *rot[1], *rot[2], *off])
             bfps, bbase = blender_fps(fps)
             path = scene / f"{name}.blend"
             script = str(tools.resource_path("blender_scene.py"))
@@ -554,8 +638,13 @@ class Pipeline:
                    "--model", str(model_dir), "--images", str(images), "--out", str(path),
                    "--addon-parent", str(self.addon_dir), "--fps", str(bfps), "--fps-base", f"{bbase:.9g}",
                    "--first", str(first), "--last", str(last)]
-            if matrix:
-                cmd += ["--matrix", matrix]
+            cmd.append(f"--matrix={matrix}")  # "=": the value may start with a minus sign
+            if ground:
+                cmd.append("--ground=" + ",".join(f"{v:.9g}" for c in ground_corners(ground, rot[0]) for v in c))
+            if mesh_verts:
+                obj = scene / "mesh" / "mesh_colmap.obj"
+                ply.write_obj(str(obj), *mesh_verts, texture)
+                cmd += ["--mesh", str(obj)]
             t0 = time.time()
             code = self._run(cmd, show=lambda l: "Error" in l or "Traceback" in l)
             if code == 0 and path.is_file():

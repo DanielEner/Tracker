@@ -30,7 +30,9 @@ def parse_args():
     p.add_argument("--fps-base", type=float, default=1.0)
     p.add_argument("--first", type=int, default=1, help="frame number of the first image")
     p.add_argument("--last", type=int, default=0, help="frame number of the last image")
-    p.add_argument("--matrix", default="", help="9 numbers, row-major rotation for the whole scene")
+    p.add_argument("--matrix", default="", help="9 or 12 numbers: row-major rotation (+ offset) for the whole scene")
+    p.add_argument("--ground", default="", help="12 numbers: the ground square's corners (COLMAP coordinates)")
+    p.add_argument("--mesh", default="", help="OBJ in COLMAP coordinates to add as a reference mesh")
     return p.parse_args(argv)
 
 
@@ -151,6 +153,36 @@ def add_point_cloud(model_dir, collection, camera):
     return obj
 
 
+def add_ground(corners, collection):
+    """The ground as a shadow catcher: renders only the shadows cast on it (Cycles)."""
+    me = bpy.data.meshes.new("Ground")
+    me.from_pydata(corners, [], [(0, 1, 2, 3)])
+    me.update()
+    uv = me.uv_layers.new(name="UVMap")
+    for li, co in zip(me.polygons[0].loop_indices, ((0, 0), (1, 0), (1, 1), (0, 1))):
+        uv.data[li].uv = co
+    mat = bpy.data.materials.new("Ground")
+    mat.diffuse_color = (0.5, 0.5, 0.5, 0.35)  # see-through in the viewport
+    me.materials.append(mat)
+    obj = bpy.data.objects.new("Shadow Catcher", me)
+    collection.objects.link(obj)
+    obj.is_shadow_catcher = True
+    obj.show_transparent = True
+    return obj
+
+
+def add_mesh(path, collection):
+    before = set(bpy.data.objects)
+    bpy.ops.wm.obj_import(filepath=path, forward_axis="Y", up_axis="Z")  # keep the coordinates as they are
+    new = [o for o in bpy.data.objects if o not in before]
+    for obj in new:
+        obj.name = "Reference Mesh"
+        for c in list(obj.users_collection):
+            c.objects.unlink(obj)
+        collection.objects.link(obj)
+    return new
+
+
 def main():
     a = parse_args()
 
@@ -184,16 +216,29 @@ def main():
     anim_cam.name = "COLMAP Camera"
     scene.camera = anim_cam
     scene.frame_set(1)
-    add_point_cloud(os.path.abspath(a.model), anim_cam.users_collection[0], anim_cam)
+    coll = anim_cam.users_collection[0]
+    add_point_cloud(os.path.abspath(a.model), coll, anim_cam)
+    if a.ground:
+        g = [float(x) for x in a.ground.split(",")]
+        add_ground([tuple(g[i:i + 3]) for i in range(0, 12, 3)], coll)
+        scene.render.engine = "CYCLES"  # shadow catchers are a Cycles feature
+        scene.render.film_transparent = True
+    if a.mesh:
+        try:
+            add_mesh(os.path.abspath(a.mesh), coll)
+        except Exception as e:  # the mesh is an extra: never fail the scene for it
+            print(f"Warning: could not add the mesh: {e}")
 
     # Group everything under one empty, turned upright.
     root = bpy.data.objects.new("COLMAP Scene", None)
     root.empty_display_type = "ARROWS"
-    coll = anim_cam.users_collection[0]
     coll.objects.link(root)
     if a.matrix:
         v = [float(x) for x in a.matrix.split(",")]
-        root.matrix_world = Matrix((v[0:3], v[3:6], v[6:9])).to_4x4()
+        m = Matrix((v[0:3], v[3:6], v[6:9])).to_4x4()
+        if len(v) >= 12:
+            m.translation = Vector(v[9:12])
+        root.matrix_world = m
     for obj in list(coll.all_objects):
         if obj is not root and obj.parent is None:
             obj.parent = root
@@ -214,6 +259,7 @@ def main():
     scene.frame_set(1)
 
     out = os.path.abspath(a.out)
+    bpy.context.preferences.filepaths.save_version = 0  # no .blend1 backups
     bpy.ops.wm.save_as_mainfile(filepath=out)
     bpy.ops.file.make_paths_relative()
     bpy.ops.wm.save_as_mainfile(filepath=out)

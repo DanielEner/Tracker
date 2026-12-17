@@ -4,6 +4,7 @@ Maya does not need to be installed: the file is plain text. The scene has
   * an animated camera with the solved focal length,
   * the frame sequence as an image plane on that camera,
   * the sparse point cloud as a mesh of small triangles,
+  * the ground plane (if one was found), for shadows,
 all under one group, "colmap_scene", so it is easy to scale or move.
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 import math
 import os
 
-from .colmap_model import Model, continuous_eulers, matmul, matvec, upright_basis
+from .colmap_model import GroundPlane, Model, continuous_eulers, ground_corners, matmul, matvec, scene_transform
 
 # Film back used for the camera: 36 mm wide (full frame). Only the ratio
 # focal length / film width matters for the solve to line up.
@@ -62,6 +63,7 @@ def write_maya_scene(
     last_frame: int,
     upright: bool = True,
     log=print,
+    ground: GroundPlane | None = None,
 ) -> str:
     images = model.images
     if not images:
@@ -69,13 +71,14 @@ def write_maya_scene(
     cam = model.cameras[images[0].camera_id]
     w, h = cam.width, cam.height
 
-    if upright:
-        world = upright_basis(images, "Y")
-    else:  # COLMAP's frame has Y down and Z forward: flip it to Y up
-        world = ((1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0))
+    world, offset = scene_transform(images, "Y", upright, ground)
+
+    def to_scene(p):
+        q = matvec(world, p)
+        return (q[0] + offset[0], q[1] + offset[1], q[2] + offset[2])
 
     frames = [im.frame for im in images]
-    positions = [matvec(world, im.center()) for im in images]
+    positions = [to_scene(im.center()) for im in images]
     rotations = continuous_eulers([matmul(world, im.cam_to_world_cg()) for im in images])
     focals_mm = [model.cameras[im.camera_id].fx * FILM_WIDTH_MM / model.cameras[im.camera_id].width for im in images]
 
@@ -145,7 +148,7 @@ def write_maya_scene(
                     list(zip(frames, focals_mm)), "colmap_cameraShape.fl")
 
     # ---- point cloud: one small triangle per point
-    pts = [matvec(world, p) for p, _ in model.points]
+    pts = [to_scene(p) for p, _ in model.points]
     if pts:
         dists = sorted(math.dist(p, positions[len(positions) // 2]) for p in pts)
         size = max(dists[len(dists) // 2] * 0.004, 1e-6)
@@ -169,6 +172,22 @@ def write_maya_scene(
         L.append(f'\tsetAttr -s {nv} ".ed[0:{nv - 1}]" {" ".join(edges)};')
         L.append(f'\tsetAttr -s {nf} -ch {nv} ".fc[0:{nf - 1}]" -type "polyFaces" {" ".join(faces)};')
         L.append('connectAttr "colmap_pointsShape.iog" ":initialShadingGroup.dsm" -na;')
+
+    # ---- ground plane: a flat square at the detected ground
+    if ground is not None:
+        corners = [to_scene(c) for c in ground_corners(ground, world[0])]
+        L.append('createNode transform -n "colmap_ground" -p "colmap_scene";')
+        L.append('createNode mesh -n "colmap_groundShape" -p "colmap_ground";')
+        L.append('\tsetAttr -k off ".v";')
+        L.append('\tsetAttr ".vir" yes;')
+        L.append('\tsetAttr ".vif" yes;')
+        L.append('\tsetAttr ".uvst[0].uvsn" -type "string" "map1";')
+        L.append('\tsetAttr -s 4 ".uvst[0].uvsp[0:3]" -type "float2" 0 0 1 0 1 1 0 1;')
+        L.append('\tsetAttr ".cuvs" -type "string" "map1";')
+        L.append('\tsetAttr -s 4 ".vt[0:3]" ' + " ".join(f"{_f(x)} {_f(y)} {_f(z)}" for x, y, z in corners) + ";")
+        L.append('\tsetAttr -s 4 ".ed[0:3]" 0 1 0 1 2 0 2 3 0 3 0 0;')
+        L.append('\tsetAttr -ch 4 ".fc[0]" -type "polyFaces" f 4 0 1 2 3 mu 0 4 0 1 2 3;')
+        L.append('connectAttr "colmap_groundShape.iog" ":initialShadingGroup.dsm" -na;')
 
     # ---- render resolution and playback range
     L.append("select -ne :defaultResolution;")
