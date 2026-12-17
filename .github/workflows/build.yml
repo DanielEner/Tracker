@@ -38,6 +38,11 @@ jobs:
           path: dist/ColmapTracker-win64.zip
           compression-level: 0
 
+      - name: Test the window (the add-videos dialog opens)
+        run: |
+          python -m pip install pywinauto
+          python packaging\gui_test.py dist\ColmapTracker\ColmapTracker.exe
+
       # ---------- test the finished app on a short clip (no GPU here: CPU path)
       - name: Install Blender for the test
         continue-on-error: true

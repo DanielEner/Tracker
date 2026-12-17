@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -17,6 +18,42 @@ from .pipeline import STEPS, VIDEO_EXTS, Job, Options, Pipeline
 from .trim_dialog import TrimDialog
 
 PAD = 8
+
+try:  # drag and drop of files (tkdnd); the app still works without it
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+
+    _BaseTk = TkinterDnD.Tk
+except Exception:  # pragma: no cover
+    DND_FILES = None
+    _BaseTk = tk.Tk
+
+
+def error_log_path() -> Path:
+    return tools.settings_path().parent / "error.log"
+
+
+def write_error(text: str) -> Path:
+    p = error_log_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except OSError:
+        pass
+    return p
+
+
+def video_files_in(paths) -> list[str]:
+    """Video files among paths; folders are searched (not recursively)."""
+    out = []
+    for p in paths:
+        p = os.path.normpath(p)
+        if os.path.isdir(p):
+            out += sorted(os.path.join(p, f) for f in os.listdir(p)
+                          if os.path.splitext(f)[1].lower() in VIDEO_EXTS)
+        elif os.path.isfile(p):
+            out.append(p)
+    return out
 
 
 def default_output_dir() -> str:
@@ -35,8 +72,8 @@ def open_folder(path: str):
         subprocess.Popen(["xdg-open", path])
 
 
-class App(tk.Tk):
-    def __init__(self):
+class App(_BaseTk):
+    def __init__(self, files=()):
         super().__init__()
         self.title(f"COLMAP Tracker {__version__}")
         self.minsize(760, 640)
@@ -70,10 +107,25 @@ class App(tk.Tk):
         self.pipeline: Pipeline | None = None
 
         self._build()
+        self._enable_drop()
+        if files:
+            self._add_files(files)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
         if not self.blender_exe.get():
             threading.Thread(target=self._detect_blender, daemon=True).start()
+        if os.environ.get("COLMAP_TRACKER_TEST") == "add-dialog":  # used by the CI GUI test
+            self.after(2000, self._add_videos)
+
+    def report_callback_exception(self, exc, val, tb):
+        """Show errors instead of failing silently (the app has no console)."""
+        text = "".join(traceback.format_exception(exc, val, tb))
+        path = write_error(text)
+        try:
+            self._append_log("✖ Fel: " + text.strip().splitlines()[-1])
+        except Exception:
+            pass
+        messagebox.showerror("COLMAP Tracker", f"Något gick fel:\n\n{val}\n\nDetaljer: {path}", parent=self)
 
     # ------------------------------------------------------------ layout
 
@@ -84,7 +136,8 @@ class App(tk.Tk):
         root.rowconfigure(4, weight=1)
 
         # Videos
-        vf = ttk.LabelFrame(root, text="Filmer", padding=PAD)
+        vf = ttk.LabelFrame(root, text="Filmer  (dra och släpp filmer hit)" if DND_FILES else "Filmer",
+                            padding=PAD)
         vf.grid(row=0, column=0, sticky="nsew")
         vf.columnconfigure(0, weight=1)
         self.video_list = tk.Listbox(vf, height=5, selectmode="extended", activestyle="none")
@@ -193,17 +246,45 @@ class App(tk.Tk):
         self.blender_btn.configure(state=state)
 
     def _add_videos(self):
-        exts = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS))
+        patterns = tuple(f"*{e}" for e in sorted(VIDEO_EXTS))
+        if not tools.IS_WINDOWS:  # Windows ignores case anyway
+            patterns += tuple(p.upper() for p in patterns)
+        initial = self.last_dir if os.path.isdir(self.last_dir) else str(Path.home())
         files = filedialog.askopenfilenames(
-            title="Välj filmer", initialdir=self.last_dir,
-            filetypes=[("Filmer", exts + " " + exts.upper()), ("Alla filer", "*.*")])
-        for f in files:
-            f = os.path.normpath(f)
+            parent=self, title="Välj filmer", initialdir=initial,
+            filetypes=[("Filmer", patterns), ("Alla filer", "*.*")])
+        if isinstance(files, str):  # some Tk builds return one string
+            files = self.tk.splitlist(files)
+        self._add_files(files)
+
+    def _add_files(self, paths):
+        added = 0
+        for f in video_files_in(paths):
             if f not in (j.video for j in self.videos):
                 self.videos.append(Job(f))
                 self.video_list.insert("end", self._label(self.videos[-1]))
-        if files:
-            self.last_dir = os.path.dirname(files[0])
+                added += 1
+        if paths:
+            first = os.path.normpath(paths[0])
+            self.last_dir = first if os.path.isdir(first) else os.path.dirname(first)
+        return added
+
+    def _enable_drop(self):
+        if not DND_FILES:
+            return
+        for w in (self, self.video_list):
+            try:
+                w.drop_target_register(DND_FILES)
+                w.dnd_bind("<<Drop>>", self._on_drop)
+            except Exception as e:  # tkdnd missing or broken: keep going without it
+                write_error(f"Drag and drop unavailable: {e!r}")
+                return
+
+    def _on_drop(self, event):
+        if self.worker and self.worker.is_alive():
+            return event.action
+        self._add_files(list(self.tk.splitlist(event.data)))
+        return event.action
 
     @staticmethod
     def _label(job: Job) -> str:
@@ -407,7 +488,18 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-    App().mainloop()
+    files = [a for a in sys.argv[1:] if not a.startswith("-")]  # e.g. a film dropped on the exe
+    try:
+        App(files).mainloop()
+    except Exception:
+        path = write_error(traceback.format_exc())
+        try:
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showerror("COLMAP Tracker", f"Appen kunde inte starta.\nDetaljer: {path}")
+        except Exception:
+            pass
+        raise
 
 
 if __name__ == "__main__":
