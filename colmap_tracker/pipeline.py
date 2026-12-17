@@ -38,6 +38,7 @@ class Options:
     make_maya: bool = True
     upright: bool = True
     redo: bool = False
+    mapper: str = "glomap"  # "glomap" (global, fast) or "colmap" (incremental)
 
 
 @dataclass
@@ -113,6 +114,9 @@ class Pipeline:
         self.emit = emit
         self._cancel = threading.Event()
         self._proc: subprocess.Popen | None = None
+        # Read by the window to show that work is going on.
+        self.last_line = ""
+        self.last_line_time = 0.0
         self._logfile = None
 
     # ------------------------------------------------------------ helpers
@@ -122,6 +126,10 @@ class Pipeline:
         if self._logfile:
             self._logfile.write(text + "\n")
             self._logfile.flush()
+
+    def current_pid(self) -> int | None:
+        p = self._proc
+        return p.pid if p and p.poll() is None else None
 
     def cancel(self):
         self._cancel.set()
@@ -141,6 +149,7 @@ class Pipeline:
         self._check()
         if self._logfile:
             self._logfile.write("> " + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
+        self.last_line, self.last_line_time = "", time.time()
         self._proc = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, creationflags=tools.NO_WINDOW,
@@ -153,6 +162,8 @@ class Pipeline:
             if self._logfile:
                 self._logfile.write(line + "\n")
             tail = (tail + [line])[-25:]
+            self.last_line = GLOG_PREFIX.sub("", line).strip()
+            self.last_line_time = time.time()
             if on_line:
                 on_line(line)
             if show and show(line):
@@ -191,6 +202,14 @@ class Pipeline:
             kind = {True: " (med CUDA)", False: " (utan CUDA)", None: ""}[self.colmap.cuda]
             self.log(f"   COLMAP{kind}: {self.colmap.exe}")
             self.log(f"   FFmpeg: {self.ffmpeg}")
+            self.glomap = None
+            if self.o.mapper == "glomap":
+                self.glomap = tools.find_glomap(self.log)
+                if self.glomap:
+                    kind = {True: " (med CUDA)", False: " (utan CUDA)", None: ""}[self.glomap.cuda]
+                    self.log(f"   GLOMAP{kind}: {self.glomap.exe}")
+                else:
+                    self.log("   GLOMAP saknas, använder COLMAP:s mapper i stället.")
             if self.o.make_blender:
                 self._prepare_blender()
             os.makedirs(self.o.output_dir, exist_ok=True)
@@ -390,27 +409,28 @@ class Pipeline:
 
         # ---- 4) mapper
         self._status(n, total, 3, scene.name)
-        self._progress(0.0)
-        self.log("   [4/5] Räknar ut kamerans rörelse …")
-        registered = re.compile(r"Registering image #\d+ \((\d+)\)")
+        done = self.glomap is not None and self._glomap(scene, gpu, n, total, show)
+        if not done:
+            self._status(n, total, 3, scene.name)
+            self._progress(0.0)
+            self.log("   [4/5] Räknar ut kamerans rörelse (COLMAP, kan ta lång tid för långa filmer) …")
+            registered = re.compile(r"Registering image #\d+ \((\d+)\)")
 
-        def mapper_progress(line):
-            m = registered.search(line)
-            if m:
-                self._progress(min(1.0, int(m.group(1)) / max(1, nimg)))
+            def mapper_progress(line):
+                m = registered.search(line)
+                if m:
+                    k = int(m.group(1))
+                    self._progress(min(1.0, k / max(1, nimg)))
+                    self._status(n, total, 3, scene.name, f"{STEPS[3]} – {k} av {nimg} bildrutor klara")
 
-        cmd = [c.exe, "mapper",
-               "--database_path", "database.db",
-               "--image_path", "images",
-               "--output_path", "sparse"]
-        if self._run(cmd, cwd=cwd, env=c.env, on_line=mapper_progress, show=show) != 0:
-            raise StepFailed("COLMAP mapper misslyckades.")
+            cmd = [c.exe, "mapper",
+                   "--database_path", "database.db",
+                   "--image_path", "images",
+                   "--output_path", "sparse"]
+            if self._run(cmd, cwd=cwd, env=c.env, on_line=mapper_progress, show=show) != 0:
+                raise StepFailed("COLMAP mapper misslyckades.")
 
-        for sub in sorted((scene / "sparse").iterdir()):
-            if sub.is_dir() and sub.name.isdigit():
-                self._run([c.exe, "model_converter", "--input_path", str(Path("sparse") / sub.name),
-                           "--output_path", str(Path("sparse") / sub.name), "--output_type", "TXT"],
-                          cwd=cwd, env=c.env)
+        self._convert_models(scene)
 
         best = self._best_model(scene / "sparse")
         if best:
@@ -419,6 +439,70 @@ class Pipeline:
             if got < 0.8 * nimg:
                 self.log("      ⚠ En del bildrutor kunde inte trackas. Kameran interpoleras där, "
                          "kontrollera resultatet.")
+
+    def _glomap(self, scene: Path, gpu: bool, n: int, total: int, show) -> bool:
+        """Global reconstruction with GLOMAP. False: use COLMAP's mapper instead."""
+        g = self.glomap
+        stages = {
+            "preprocessing": "förbereder",
+            "view graph calibration": "kalibrerar",
+            "relative pose estimation": "relativa positioner",
+            "rotation averaging": "rotationer",
+            "track establishment": "punktspår",
+            "global positioning": "positioner",
+            "bundle adjustment": "finjusterar",
+            "retriangulation": "triangulerar om",
+            "postprocessing": "avslutar",
+        }
+        order = list(stages)
+        running = re.compile(r"Running (.+?) \.\.\.")
+
+        def on_line(line):
+            m = running.search(line)
+            if m and m.group(1) in stages:
+                i = order.index(m.group(1))
+                self._progress(i / len(order))
+                self._status(n, total, 3, scene.name, f"{STEPS[3]} (GLOMAP: {stages[m.group(1)]})")
+
+        attempts = [gpu, False] if (g.cuda and gpu) else [False]
+        for use_gpu in attempts:
+            self.log(f"   [4/5] Räknar ut kamerans rörelse (GLOMAP{', GPU' if use_gpu else ''}) …")
+            self._progress(0.0)
+            sparse = scene / "sparse"
+            shutil.rmtree(sparse, ignore_errors=True)
+            sparse.mkdir()
+            cmd = [g.exe, "mapper",
+                   "--database_path", "database.db",
+                   "--image_path", "images",
+                   "--output_path", "sparse"]
+            if g.cuda:
+                flag = "1" if use_gpu else "0"
+                cmd += ["--GlobalPositioning.use_gpu", flag, "--BundleAdjustment.use_gpu", flag]
+            code = self._run(cmd, cwd=str(scene), env=g.env, on_line=on_line, show=show)
+            if code == 0 and self._best_model(sparse) is None:
+                self._convert_models(scene)
+            if code == 0 and self._has_model(sparse):
+                return True
+            if use_gpu:
+                self.log("      GLOMAP med GPU misslyckades, försöker utan.")
+        self.log("      GLOMAP misslyckades, använder COLMAP:s mapper i stället (tar längre tid).")
+        shutil.rmtree(scene / "sparse", ignore_errors=True)
+        (scene / "sparse").mkdir()
+        return False
+
+    @staticmethod
+    def _has_model(sparse: Path) -> bool:
+        return any(sub.is_dir() and sub.name.isdigit() and
+                   ((sub / "images.bin").is_file() or (sub / "images.txt").is_file())
+                   for sub in sparse.iterdir()) if sparse.is_dir() else False
+
+    def _convert_models(self, scene: Path):
+        c = self.colmap
+        for sub in sorted((scene / "sparse").iterdir()):
+            if sub.is_dir() and sub.name.isdigit() and not (sub / "images.txt").is_file():
+                self._run([c.exe, "model_converter", "--input_path", str(Path("sparse") / sub.name),
+                           "--output_path", str(Path("sparse") / sub.name), "--output_type", "TXT"],
+                          cwd=str(scene), env=c.env)
 
     @staticmethod
     def _best_model(sparse: Path) -> Path | None:

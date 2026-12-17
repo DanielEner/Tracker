@@ -116,24 +116,33 @@ class Colmap:
         return names[0]
 
 
-def find_colmap(log=print) -> Colmap | None:
-    base = tools_dir() / "colmap"
+def _find_build(name: str, label: str, log) -> Colmap | None:
+    """A working build of colmap / glomap: CUDA first, then without CUDA."""
+    base = tools_dir() / name
     candidates: list[tuple[str, bool | None]] = []
     for sub, cuda in (("cuda", True), ("nocuda", False), ("", None)):
         d = base / sub if sub else base
-        exe = _first_existing([str(d / f"bin/colmap{EXE}"), str(d / f"colmap{EXE}"),
-                               str(d / f"*/bin/colmap{EXE}"), str(d / f"*/colmap{EXE}")])
+        exe = _first_existing([str(d / f"bin/{name}{EXE}"), str(d / f"{name}{EXE}"),
+                               str(d / f"*/bin/{name}{EXE}"), str(d / f"*/{name}{EXE}")])
         if exe:
             candidates.append((exe, cuda))
-    on_path = shutil.which("colmap")
+    on_path = shutil.which(name)
     if on_path:
         candidates.append((on_path, None))
     for exe, cuda in candidates:
         c = Colmap(exe, cuda)
         if c.run_ok():
             return c
-        log(f"   COLMAP i {exe} gick inte att starta, provar nästa.")
+        log(f"   {label} i {exe} gick inte att starta, provar nästa.")
     return None
+
+
+def find_colmap(log=print) -> Colmap | None:
+    return _find_build("colmap", "COLMAP", log)
+
+
+def find_glomap(log=print) -> Colmap | None:
+    return _find_build("glomap", "GLOMAP", log)
 
 
 # ------------------------------------------------------------ FFmpeg

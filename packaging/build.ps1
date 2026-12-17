@@ -5,7 +5,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-python -m pip install --upgrade pyinstaller tkinterdnd2
+python -m pip install --upgrade pyinstaller tkinterdnd2 psutil
 python -m PyInstaller --noconfirm --clean --distpath dist --workpath build\pyinstaller packaging\ColmapTracker.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 

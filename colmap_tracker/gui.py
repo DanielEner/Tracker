@@ -18,6 +18,12 @@ from .pipeline import STEPS, VIDEO_EXTS, Job, Options, Pipeline
 from .trim_dialog import TrimDialog
 
 PAD = 8
+MAPPERS = {"glomap": "GLOMAP (snabb)", "colmap": "COLMAP (klassisk)"}
+
+try:  # CPU use of the running tool, to show that it is working
+    import psutil
+except Exception:  # pragma: no cover
+    psutil = None
 
 try:  # drag and drop of files (tkdnd); the app still works without it
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -26,6 +32,14 @@ try:  # drag and drop of files (tkdnd); the app still works without it
 except Exception:  # pragma: no cover
     DND_FILES = None
     _BaseTk = tk.Tk
+
+
+def fmt_age(sec: int) -> str:
+    if sec < 60:
+        return f"{sec} s"
+    if sec < 3600:
+        return f"{sec // 60} min"
+    return f"{sec // 3600} h {sec % 3600 // 60} min"
 
 
 def error_log_path() -> Path:
@@ -100,6 +114,9 @@ class App(_BaseTk):
         self.make_maya = tk.BooleanVar(value=s.get("make_maya", True))
         self.upright = tk.BooleanVar(value=s.get("upright", True))
         self.redo = tk.BooleanVar(value=False)
+        self.mapper = tk.StringVar(value=MAPPERS.get(s.get("mapper", "glomap"), MAPPERS["glomap"]))
+        self._t0 = None
+        self._status_text = ""
         self.last_dir = s.get("last_video_dir", str(Path.home()))
 
         self.events: queue.Queue = queue.Queue()
@@ -208,6 +225,14 @@ class App(_BaseTk):
         ttk.Label(adv, text="Matchningsöverlapp:").pack(side="left")
         ttk.Spinbox(adv, from_=5, to=50, textvariable=self.overlap, width=3).pack(side="left", padx=4)
         r += 1
+        mp = ttk.Frame(sf)
+        mp.grid(row=r, column=0, columnspan=2, sticky="w", pady=(PAD, 0))
+        ttk.Label(mp, text="Rekonstruktion:").pack(side="left")
+        ttk.Combobox(mp, textvariable=self.mapper, width=18, state="readonly",
+                     values=list(MAPPERS.values())).pack(side="left", padx=(4, 8))
+        ttk.Label(mp, text="Snabbast. COLMAP tar över om GLOMAP misslyckas.",
+                  foreground="#666").pack(side="left")
+        r += 1
         ttk.Checkbutton(sf, text="Gör om trackingen även för filmer som redan är klara",
                         variable=self.redo).grid(row=r, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
@@ -223,6 +248,8 @@ class App(_BaseTk):
         self.bar.grid(row=1, column=1, sticky="ew", padx=PAD)
         self.btn_cancel = ttk.Button(rf, text="Avbryt", command=self._cancel, state="disabled")
         self.btn_cancel.grid(row=0, column=2, rowspan=2, sticky="ns")
+        self.activity = ttk.Label(rf, text="", foreground="#555")
+        self.activity.grid(row=2, column=1, sticky="w", padx=PAD, pady=(2, 0))
 
         # Log
         lf = ttk.LabelFrame(root, text="Logg", padding=4)
@@ -352,6 +379,7 @@ class App(_BaseTk):
             blender_exe=self.blender_exe.get().strip(),
             make_maya=self.make_maya.get(),
             upright=self.upright.get(),
+            mapper=next((k for k, v in MAPPERS.items() if v == self.mapper.get()), "glomap"),
             redo=self.redo.get(),
         )
 
@@ -363,7 +391,7 @@ class App(_BaseTk):
         tools.save_settings({
             "output_dir": o.output_dir, "use_gpu": o.use_gpu, "max_image_size": o.max_image_size,
             "frame_step": o.frame_step, "overlap": o.overlap, "make_blender": o.make_blender,
-            "blender_exe": o.blender_exe, "make_maya": o.make_maya, "upright": o.upright,
+            "blender_exe": o.blender_exe, "make_maya": o.make_maya, "upright": o.upright, "mapper": o.mapper,
             "last_video_dir": self.last_dir,
         })
 
@@ -389,6 +417,9 @@ class App(_BaseTk):
         self._save_settings()
         self._clear_log()
         self._set_running(True)
+        import time
+
+        self._t0 = time.monotonic()
         self.pipeline = Pipeline(opts, lambda kind, **d: self.events.put((kind, d)))
         self.worker = threading.Thread(target=self.pipeline.run, args=([Job(j.video, j.start, j.end) for j in self.videos],), daemon=True)
         self.worker.start()
@@ -435,14 +466,59 @@ class App(_BaseTk):
                 getattr(self, f"_on_{kind}")(**d)
         except queue.Empty:
             pass
+        self._update_activity()
+        if self._t0 is not None and self._status_text:
+            import time
+
+            sec = int(time.monotonic() - self._t0)
+            h, rem = divmod(sec, 3600)
+            clock = f"{h}:{rem // 60:02d}:{rem % 60:02d}" if h else f"{rem // 60}:{rem % 60:02d}"
+            self.status.configure(text=f"{self._status_text}   ⏱ {clock}")
         self.after(100, self._poll)
+
+    def _update_activity(self):
+        """Once a second: CPU use of the running tool and its latest message."""
+        import time
+
+        now = time.monotonic()
+        if now - getattr(self, "_act_t", 0) < 1.0:
+            return
+        self._act_t = now
+        p = self.pipeline
+        if not (self.worker and self.worker.is_alive() and p):
+            self.activity.configure(text="")
+            return
+        pid = p.current_pid()
+        cpu = None
+        if pid and psutil:
+            try:
+                if getattr(self, "_ps", None) is None or self._ps.pid != pid:
+                    self._ps = psutil.Process(pid)
+                    self._ps.cpu_percent(None)  # first call only starts the measurement
+                else:
+                    cpu = self._ps.cpu_percent(None) / (psutil.cpu_count() or 1)
+            except Exception:
+                self._ps = None
+        quiet = int(time.time() - p.last_line_time) if p.last_line_time else 0
+        parts = []
+        if cpu is not None:
+            parts.append(f"Arbetar – processorn {cpu:.0f} %" if cpu >= 2 else f"Processorn {cpu:.0f} %")
+        if p.last_line:
+            line = p.last_line if len(p.last_line) <= 70 else p.last_line[:67] + "…"
+            parts.append(f"senast: \"{line}\" ({fmt_age(quiet)} sedan)")
+        text = "   ·   ".join(parts)
+        warn = cpu is not None and cpu < 2 and quiet > 300
+        if warn:
+            text = f"⚠ Inget har hänt på {fmt_age(quiet)} och processorn vilar. Det kan ha fastnat: tryck Avbryt och försök igen."
+        self.activity.configure(text=text, foreground="#b00" if warn else "#555")
 
     def _on_log(self, text):
         self._append_log(text)
 
     def _on_status(self, video, total, step, steps, name, text):
         self._step = (video, total, step, steps)
-        self.status.configure(text=f"Film {video} av {total}: {name}  –  steg {step + 1} av {steps}: {text}")
+        self._status_text = f"Film {video} av {total}: {name}  –  steg {step + 1} av {steps}: {text}"
+        self.status.configure(text=self._status_text)
         self._on_progress(0.0)
 
     def _on_progress(self, value):
@@ -460,6 +536,8 @@ class App(_BaseTk):
 
     def _on_finished(self, ok, failed, cancelled):
         self._set_running(False)
+        self._t0 = None
+        self._status_text = ""
         if cancelled:
             self.status.configure(text="Avbrutet.")
             return

@@ -62,6 +62,16 @@ jobs:
           if (-not (Test-Path (Join-Path $scene "test_clip.ma"))) { throw "No Maya scene" }
           if (-not (Test-Path (Join-Path $scene "test_clip.blend"))) { throw "No Blender scene" }
           if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
+          if (Select-String -Path $log -Pattern "GLOMAP saknas|GLOMAP misslyckades" -Quiet) { throw "GLOMAP was not used" }
+
+      - name: Test the classic COLMAP mapper too
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "colmap-mapper"
+          $log = Join-Path $env:RUNNER_TEMP "test-colmap.log"
+          $argList = @("--cli", "`"$PWD\dev\test_clip.mp4`"", "-o", "`"$out`"", "--log", "`"$log`"", "--mapper", "colmap", "--no-blender")
+          $p = Start-Process -FilePath "dist\ColmapTracker\ColmapTracker.exe" -ArgumentList $argList -Wait -PassThru
+          Get-Content $log -Encoding utf8
+          if ($p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
 
       - name: Upload the test result
         if: always()

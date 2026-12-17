@@ -19,6 +19,7 @@ def main(argv=None):
     p.add_argument("--no-maya", action="store_true")
     p.add_argument("--no-upright", action="store_true")
     p.add_argument("--redo", action="store_true")
+    p.add_argument("--mapper", choices=["glomap", "colmap"], default="glomap")
     p.add_argument("--start", type=int, default=None, help="first frame to use (1-based)")
     p.add_argument("--end", type=int, default=None, help="last frame to use")
     p.add_argument("--log", default="", help="also write the log to this file")
@@ -28,7 +29,7 @@ def main(argv=None):
     logfh = open(a.log, "w", encoding="utf-8") if a.log else None
     opts = Options(output_dir=a.output, use_gpu=not a.cpu, max_image_size=a.max_image_size,
                    frame_step=a.step, overlap=a.overlap, make_blender=not a.no_blender,
-                   blender_exe=a.blender, make_maya=not a.no_maya, upright=not a.no_upright, redo=a.redo)
+                   blender_exe=a.blender, make_maya=not a.no_maya, upright=not a.no_upright, redo=a.redo, mapper=a.mapper)
     result = {}
 
     def emit(kind, **d):

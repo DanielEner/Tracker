@@ -15,7 +15,7 @@ Blender-scenen skapas med tillägget
 * **Senaste bygget:** fliken *Actions* → senaste körningen → *Artifacts* → `ColmapTracker-win64`.
 
 Packa upp zip-filen var som helst och starta `ColmapTracker.exe`. Inget behöver installeras.
-COLMAP och FFmpeg följer med. Blender används om det finns installerat (version 3.2 eller senare).
+COLMAP, GLOMAP och FFmpeg följer med. Blender används om det finns installerat (version 3.2 eller senare).
 Maya behövs inte för att skapa Maya-scenen.
 
 ## Använda
@@ -44,6 +44,7 @@ Varje film får en egen mapp:
 | Räta upp scenen automatiskt | Vänder scenen så att uppåt blir uppåt (Z i Blender, Y i Maya). Fungerar bäst när kameran panorerar lite. Utan panorering kan scenen luta lika mycket som kameran tittar upp eller ner. |
 | Max bildstorlek | Lägre = snabbare men mindre exakt. 4096 är samma som i polyfjords skript. |
 | Använd var N:e bildruta | Trackar färre bildrutor. Kameran interpoleras mellan dem. |
+| Rekonstruktion | **GLOMAP** (standard) räknar ut hela kamerabanan på en gång och är ofta 10–100 gånger snabbare än **COLMAP**:s klassiska mapper, som lägger till en bildruta i taget. Om GLOMAP misslyckas används COLMAP automatiskt. |
 | Matchningsöverlapp | Hur många närliggande bildrutor varje bildruta matchas mot (15 som i originalskriptet). |
 | Gör om trackingen | Annars återanvänds en färdig tracking och bara scenerna skapas på nytt. |
 
