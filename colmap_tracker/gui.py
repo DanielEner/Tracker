@@ -341,7 +341,7 @@ class App(_BaseTk):
                 f = alt if os.path.isfile(alt) else f
             self.blender_exe.set(os.path.normpath(f))
 
-    def _options(self) -> Options:
+    def _read_options(self) -> Options:
         return Options(
             output_dir=self.out_dir.get().strip(),
             use_gpu=self.use_gpu.get(),
@@ -357,7 +357,7 @@ class App(_BaseTk):
 
     def _save_settings(self):
         try:
-            o = self._options()
+            o = self._read_options()
         except (tk.TclError, ValueError):
             return
         tools.save_settings({
@@ -372,7 +372,7 @@ class App(_BaseTk):
             messagebox.showinfo("COLMAP Tracker", "Lägg till minst en film först.")
             return
         try:
-            opts = self._options()
+            opts = self._read_options()
         except (tk.TclError, ValueError):
             messagebox.showerror("COLMAP Tracker", "Kontrollera inställningarna, något värde är inte ett tal.")
             return
